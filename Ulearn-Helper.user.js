@@ -3,7 +3,7 @@
 // @name:zh-CN   Ulearn-Helper
 // @name:en      Ulearn-Helper
 // @namespace    http://tampermonkey.net/
-// @version      4.21.15
+// @version      4.21.16
 // @description  Ulearn-Helper：支持优学院与智慧职教的学习进度、课件连续播放、目录导航及 AI 练习辅助。
 // @homepageURL  https://github.com/ghost0190/Ulearn-Helper
 // @supportURL   https://github.com/ghost0190/Ulearn-Helper/issues
@@ -227,9 +227,9 @@
     /* ------------------------------------------------------------------ *
      * 3. 请求与鉴权
      * ------------------------------------------------------------------ */
-    const state = { token: '', bearer: '', ssoToken: '', studentId: '', platform: PLATFORM, log: [], tokenFrom: '' };
+    const state = { token: '', bearer: '', ssoToken: '', studentId: '', platform: PLATFORM, log: [], tokenFrom: '', authError: '' };
     // 构建指纹：诊断输出里带上，更新没生效时一眼能看出来
-    state.buildTag = '4.21.15/design-tree+zhan';
+    state.buildTag = '4.21.16/ai-auth+design-list';
     const say = text => { try { env.say(text); } catch (e) { } };
     const trace = (kind, detail) => { state.log.push({ t: Date.now(), kind, detail }); if (state.log.length > 200) state.log.shift(); };
 
@@ -297,6 +297,7 @@
         if (state.bearer) h.Authorization = 'Bearer ' + state.bearer;
         if (state.platform === 'zyk') { h.Origin = HOSTS.zyk; h.Host = 'zyk.icve.com.cn'; }
         if (state.platform === 'zjy2') { h.Origin = HOSTS.zyk; h.Host = 'zjy2.icve.com.cn'; }
+        if (state.platform === 'ai') { h.Accept = 'application/json, text/plain, */*'; h['X-Requested-With'] = 'XMLHttpRequest'; }
         return h;
     }
     async function call(url, options) {
@@ -334,48 +335,77 @@
             return false;
         }
 
-        // 用一个最轻量的接口探活，判定某个候选是否真的可用
-        const probeUrl = () => {
-            if (state.platform === 'zyk') return HOSTS.zyk + '/prod-api/teacher/courseList/myCourseList?pageNum=1&pageSize=1&flag=1';
-            if (state.platform === 'zjy2') return HOSTS.zjy2 + '/prod-api/spoc/courseInfoStudent/myCourseList?pageNum=1&pageSize=1';
-            if (state.platform === 'ai') return HOSTS.ai + '/prod-api/course/courseInfo/myCourse?queryType=1&pageSize=1&pageNum=1';
-            return '';
+        // 用最轻量的接口探活，判定某个候选是否真的可用
+        const probeUrls = () => {
+            if (state.platform === 'zyk') return [HOSTS.zyk + '/prod-api/teacher/courseList/myCourseList?pageNum=1&pageSize=1&flag=1'];
+            if (state.platform === 'zjy2') return [HOSTS.zjy2 + '/prod-api/spoc/courseInfoStudent/myCourseList?pageNum=1&pageSize=1'];
+            if (state.platform === 'ai') return [
+                HOSTS.ai + '/prod-api/system/baseUser/info',
+                HOSTS.ai + '/prod-api/course/courseInfo/myCourse?queryStatus=1&courseType=&total=0&pageSize=1&pageNum=1',
+                HOSTS.ai + '/prod-api/course/courseInfo/myCourse?queryType=1&pageSize=1&pageNum=1',
+            ];
+            return [];
         };
+        let lastAuthErr = '';
         const works = async (value, mode) => {
             const saved = { bearer: state.bearer, token: state.token };
             state.bearer = mode === 'bearer' ? value : '';
             state.token = value;
             try {
-                const r = await call(probeUrl(), { headers: authHeaders() });
-                if (r.json && Number(r.json.code) === 200) return true;
+                for (const url of probeUrls()) {
+                    const r = await call(url, { headers: authHeaders() });
+                    if (r.json && Number(r.json.code) === 200) return true;
+                    lastAuthErr = url.split('?')[0].split('/').slice(-2).join('/') + ' HTTP ' + r.status
+                        + (r.json && r.json.code != null ? ' code=' + r.json.code : '')
+                        + (r.json && r.json.msg ? ' ' + String(r.json.msg).slice(0, 60) : '');
+                }
                 return false;
-            } catch (e) { return false; } finally {
+            } catch (e) {
+                lastAuthErr = String(e && e.message || e);
+                return false;
+            } finally {
                 state.bearer = saved.bearer; state.token = saved.token;
             }
         };
 
+        state.authError = '';
         for (const item of candidates) {
             const value = item.value;
             // 依次尝试两种用法：值本身是 access_token（Bearer），或值是 sso token（需 passLogin 兑换）
             if (await works(value, 'bearer')) {
                 state.token = value; state.bearer = value; state.tokenFrom = item.from + ' (bearer)';
+                state.authError = '';
                 trace('auth.ok', { from: item.from, mode: 'bearer' });
                 return true;
             }
-            try {
-                const r = await call(HOSTS[state.platform] + '/prod-api/auth/passLogin?token=' + encodeURIComponent(value));
-                const access = r.json && Number(r.json.code) === 200 && r.json.data && r.json.data.access_token;
-                if (access && await works(access, 'bearer')) {
-                    // 7.0.3 的 set_user_auth_token 在 passLogin 之后把 self.token 换成
-                    // access_token；职教云的加密 key 由 md5(self.token) 派生，必须跟着换。
-                    state.ssoToken = value; state.token = access; state.bearer = access;
-                    state.tokenFrom = item.from + ' (passLogin)';
-                    trace('auth.ok', { from: item.from, mode: 'passLogin' });
-                    return true;
-                }
-            } catch (e) { trace('auth.passLogin.error', String(e && e.message || e)); }
+            const passUrls = [HOSTS[state.platform] + '/prod-api/auth/passLogin?token=' + encodeURIComponent(value)];
+            if (state.platform === 'ai') passUrls.push(HOSTS.mooc + '/prod-api/auth/passLogin?token=' + encodeURIComponent(value));
+            for (const pu of passUrls) {
+                try {
+                    const r = await call(pu);
+                    const d = r.json && r.json.data;
+                    const access = r.json && Number(r.json.code) === 200 && (
+                        (d && (d.access_token || d.token))
+                        || r.json.access_token || r.json.token
+                        || (typeof d === 'string' && d.length > 8 ? d : '')
+                    );
+                    if (access && await works(access, 'bearer')) {
+                        // 7.0.3 的 set_user_auth_token 在 passLogin 之后把 self.token 换成
+                        // access_token；职教云的加密 key 由 md5(self.token) 派生，必须跟着换。
+                        state.ssoToken = value; state.token = access; state.bearer = access;
+                        state.tokenFrom = item.from + ' (passLogin)';
+                        state.authError = '';
+                        trace('auth.ok', { from: item.from, mode: 'passLogin' });
+                        return true;
+                    }
+                    lastAuthErr = 'passLogin HTTP ' + r.status
+                        + (r.json && r.json.code != null ? ' code=' + r.json.code : '')
+                        + (r.json && r.json.msg ? ' ' + String(r.json.msg).slice(0, 60) : '');
+                } catch (e) { trace('auth.passLogin.error', String(e && e.message || e)); }
+            }
         }
-        say('已找到 ' + candidates.length + ' 个候选 token，但都被服务器拒绝（可在设置里手填 ICVE Token）');
+        state.authError = lastAuthErr;
+        say('已找到 ' + candidates.length + ' 个候选 token，但都被服务器拒绝（' + (lastAuthErr || '可在设置里手填 ICVE Token') + '）');
         return false;
     }
 
@@ -511,19 +541,24 @@
         },
         // AI 优课：POST /prod-api/course/studyRecord，明文 JSON（逆向所得四个 999）
         ai: {
+            async user() {
+                const r = await call(HOSTS.ai + '/prod-api/system/baseUser/info');
+                return r.json && r.json.code === 200 ? (r.json.data || r.json.user || null) : null;
+            },
             async courses(queryType) {
-                const r = await call(HOSTS.ai + '/prod-api/course/courseInfo/myCourse?queryType=' + (queryType || 1)
-                    + '&queryStatus=1&total=0&pageSize=1000&pageNum=1');
+                const r = await call(HOSTS.ai + '/prod-api/course/courseInfo/myCourse?queryStatus=1&courseType='
+                    + encodeURIComponent(queryType != null ? queryType : '') + '&total=0&pageSize=1000&pageNum=1');
                 return (r.json && r.json.code === 200 && r.json.rows) || [];
             },
             async design(courseInfoId, courseId) {
                 const r = await call(HOSTS.ai + '/prod-api/course/courseDesign/getStudentDesignList?courseInfoId='
-                    + encodeURIComponent(courseInfoId) + '&courseId=' + encodeURIComponent(courseId));
+                    + encodeURIComponent(courseInfoId) + (courseId ? '&courseId=' + encodeURIComponent(courseId) : ''));
                 return (r.json && r.json.code === 200 && r.json.data) || [];
             },
-            async cells(courseInfoId, parentId) {
+            async cells(courseInfoId, parentId, courseId) {
                 const r = await call(HOSTS.ai + '/prod-api/course/courseDesign/getCellList?courseInfoId='
-                    + encodeURIComponent(courseInfoId) + '&parentId=' + encodeURIComponent(parentId || ''));
+                    + encodeURIComponent(courseInfoId) + (courseId ? '&courseId=' + encodeURIComponent(courseId) : '')
+                    + '&parentId=' + encodeURIComponent(parentId || ''));
                 return (r.json && r.json.code === 200 && r.json.data) || [];
             },
             async submit(payload) {
@@ -566,7 +601,7 @@
      *  资源库里连真正的课件都标成「子节点」，所以这两个值不能进映射表。 */
     const FILE_TYPE_MAP = {
         '文件夹': 'folder', 'folder': 'folder',
-        'mp4': 'media', 'webm': 'media', 'ogg': 'media', 'flv': 'media', 'asf': 'media',
+        'mp4': 'media', 'webm': 'media', 'ogg': 'media', 'flv': 'media', 'asf': 'media', 'video': 'media', 'audio': 'media',
         'avi': 'media', 'wmv': 'media', 'mpg': 'media', 'rm': 'media', 'rmvb': 'media',
         'mov': 'media', 'mts': 'media', 'f4v': 'media', 'm4v': 'media', 'm3u8': 'media',
         'mp3': 'media', 'wav': 'media', 'm4a': 'media', '3gp': 'media', 'wma': 'media',
@@ -834,7 +869,7 @@
     async function scanOnce(target) {
         if (state.platform === 'zyk') return Adapters.zyk.tasks(target.courseInfoId, target.parentId, target.level);
         if (state.platform === 'zjy2') return Adapters.zjy2.tasks(target.courseId, target.courseInfoId, target.classId, target.parentId, target.level);
-        if (state.platform === 'ai') return Adapters.ai.cells(target.courseInfoId, target.parentId);
+        if (state.platform === 'ai') return Adapters.ai.cells(target.courseInfoId, target.parentId, target.courseId);
         return [];
     }
 
@@ -1024,7 +1059,7 @@
                     if (n > 0) { task.childCount = n; task.kind = 'folder'; }
                 }
                 if (!task.childCount && (task.kind === 'unknown' || task.kind === 'folder')) {
-                    task.kind = leafKind(task);
+                    task.kind = state.platform === 'zyk' ? leafKind(task) : kindOf(task);
                 }
             }
             return added;
@@ -1046,9 +1081,12 @@
                     let n = alt ? await walk(task.id, alt, depth + 1) : 0;
                     if (!n && depth + 1 !== alt) n = await walk(task.id, depth + 1, depth + 1);
                     if (n > 0) { task.childCount = n; task.kind = 'folder'; }
+                } else if (depth < maxDepth && state.platform === 'ai' && (task.kind === 'folder' || isExpandableZykNode(node, task))) {
+                    const n = await walk(task.id, depth + 1, depth + 1);
+                    if (n > 0) { task.childCount = n; task.kind = 'folder'; }
                 }
                 if (!task.childCount && (task.kind === 'unknown' || task.kind === 'folder')) {
-                    task.kind = leafKind(task);
+                    task.kind = state.platform === 'zyk' ? leafKind(task) : kindOf(task);
                 }
             }
             return added;
@@ -1064,6 +1102,17 @@
                     seen.clear();
                 }
             } catch (e) { trace('designTree.error', String(e && e.message || e)); }
+        }
+        if (state.platform === 'ai' && o.rootParentId == null && (o.rootLevel == null || o.rootLevel === 1) && target.courseInfoId) {
+            try {
+                const design = await Adapters.ai.design(target.courseInfoId, target.courseId);
+                if (Array.isArray(design) && design.length) {
+                    await walkDesign(design, 0, 1);
+                    if (out.some(t => t.kind === 'media' || t.kind === 'document')) return out;
+                    out.length = 0;
+                    seen.clear();
+                }
+            } catch (e) { trace('ai.design.error', String(e && e.message || e)); }
         }
         await walk(o.rootParentId != null ? o.rootParentId : 0, o.rootLevel || 1, 1);
         return out;
@@ -1466,7 +1515,7 @@
 
             // ② 鉴权是否真的通过（内部会逐个实测）
             const authOk = await this.api.ensureAuth();
-            add(authOk, authOk ? '鉴权通过（来源：' + (this.api.state.tokenFrom || '未知') + '）' : '鉴权失败：所有候选 token 都被服务器拒绝');
+            add(authOk, authOk ? '鉴权通过（来源：' + (this.api.state.tokenFrom || '未知') + '）' : '鉴权失败：所有候选 token 都被服务器拒绝' + (this.api.state.authError ? '（' + this.api.state.authError + '）' : ''));
 
             // ③ 课程参数
             const rawCtx = this.context();
@@ -2311,11 +2360,11 @@
         return true;
     }
     if (!claimRuntime()) {
-        console.info('[Ulearn-Helper][trace] duplicate_runtime_skipped code=4.21.15');
+        console.info('[Ulearn-Helper][trace] duplicate_runtime_skipped code=4.21.16');
         return;
     }
     const RuntimeTrace = {
-        codeVersion: '4.21.15',
+        codeVersion: '4.21.16',
         instance: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
         events: [], limit: 200,
         record(event, data) {
