@@ -3,7 +3,7 @@
 // @name:zh-CN   Ulearn-Helper
 // @name:en      Ulearn-Helper
 // @namespace    http://tampermonkey.net/
-// @version      4.21.16
+// @version      4.21.17
 // @description  Ulearn-Helper：支持优学院与智慧职教的学习进度、课件连续播放、目录导航及 AI 练习辅助。
 // @homepageURL  https://github.com/ghost0190/Ulearn-Helper
 // @supportURL   https://github.com/ghost0190/Ulearn-Helper/issues
@@ -229,7 +229,7 @@
      * ------------------------------------------------------------------ */
     const state = { token: '', bearer: '', ssoToken: '', studentId: '', platform: PLATFORM, log: [], tokenFrom: '', authError: '' };
     // 构建指纹：诊断输出里带上，更新没生效时一眼能看出来
-    state.buildTag = '4.21.16/ai-auth+design-list';
+    state.buildTag = '4.21.17/live-dashboard-sync';
     const say = text => { try { env.say(text); } catch (e) { } };
     const trace = (kind, detail) => { state.log.push({ t: Date.now(), kind, detail }); if (state.log.length > 200) state.log.shift(); };
 
@@ -1030,7 +1030,11 @@
                 examId: node.examId, last: node.last,
                 nrlx: node.nrlx != null ? String(node.nrlx) : '',
                 kind: state.platform === 'zyk' ? leafKind(node) : kindOf(node),
-                done: !!(rec && Number(rec.totalNum) > 0 && Number(rec.actualNum) >= Number(rec.totalNum)),
+                done: !!(
+                    (rec && (Number(rec.speed) >= 100 || (Number(rec.totalNum) > 0 && Number(rec.actualNum) >= Number(rec.totalNum))))
+                    || ['stuProcess', 'studyPercent', 'studentProgress', 'studySpeed'].some(k => node[k] != null && String(node[k]).trim() !== '' && Number(node[k]) >= 100)
+                    || Number(node.isStudyFinish) === 1 || Number(node.studyStatus) === 1
+                ),
                 record: rec, raw: node, childCount: 0,
             };
             out.push(task);
@@ -1386,6 +1390,9 @@
             this.state.running = true;
             this.state.done = 0;
             this.state.total = 0;
+            this.state.todoTotal = 0;
+            this.state.currentId = '';
+            this.state.currentName = '';
             this.state.summary = null;
             this.controller = new AbortController();
             this.sync();
@@ -1422,6 +1429,7 @@
                 this.say('共 ' + targets.length + ' 个可直提，已完成 ' + (targets.length - pending.length) + '，本次提交 ' + pending.length + ' 个');
                 const results = [];
                 const todo = pending.length ? pending : [];
+                this.state.todoTotal = todo.length;
                 if (!todo.length) {
                     this.say('全部任务都已完成，无需提交');
                     this.toast('全部已完成');
@@ -1429,9 +1437,15 @@
                 }
                 for (const t of todo) {
                     if (this.controller.signal.aborted) break;
+                    this.state.currentId = String(t.id || '');
+                    this.state.currentName = String(t.name || '');
+                    this.sync();
                     const r = await this.api.studyOnce(Object.assign({}, ctx, { task: t.raw, parentId: t.parentId }));
                     results.push(Object.assign({ id: t.id, name: t.name, kind: t.kind }, r));
                     this.state.done++;
+                    if (r.ok && typeof Icve !== 'undefined' && Icve && typeof Icve.markComplete === 'function') {
+                        try { Icve.markComplete(t.id); } catch (e) { }
+                    }
                     this.say('[' + this.state.done + '/' + todo.length + '] ' + String(t.name).slice(0, 24) + '：'
                         + (r.ok ? (r.verified === true ? '服务器已确认' : r.verified === null ? '已提交（无法回读确认）' : '已提交') : '失败 ' + (r.reason || '')));
                     this.sync();
@@ -1464,6 +1478,8 @@
             } finally {
                 this.busy = false;
                 this.state.running = false;
+                this.state.currentId = '';
+                this.state.currentName = '';
                 const finalMsg = this.state.message;
                 try { if (typeof Icve !== 'undefined' && Icve && typeof Icve.loadDirectory === 'function') Icve.loadDirectory(true); } catch (e) { }
                 if (finalMsg && typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof StudyDashboard !== 'undefined') StudyDashboard.message = finalMsg;
@@ -1627,6 +1643,8 @@
             } finally {
                 this.busy = false;
                 this.state.running = false;
+                this.state.currentId = '';
+                this.state.currentName = '';
                 const finalMsg = this.state.message;
                 try { if (typeof Icve !== 'undefined' && Icve && typeof Icve.loadDirectory === 'function') Icve.loadDirectory(true); } catch (e) { }
                 if (finalMsg && typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof StudyDashboard !== 'undefined') StudyDashboard.message = finalMsg;
@@ -1646,7 +1664,7 @@
     let revision = 0, courseKey = '', directory = null, chapters = [], rows = [], partial = true;
     let pages = new Map(), sections = new Map(), loads = new Map(), loading = null;
     let activeId = '', task = null, nextAt = 0, observedRoute = '', lastSync = 0;
-    let nativeNodes = new Map(), completedIds = null;
+    let nativeNodes = new Map(), completedIds = null, serverCompleted = new Set();
     let seekPending = false;
     let legacyDirectory = { substanceList: [] };
     let resource = null, resourceRead = null, resourceNavigation = null;
@@ -1755,7 +1773,7 @@
         const changed = !!courseKey && key !== courseKey;
         stop(); courseKey = key; directory = dir;
         pages = new Map(); sections = new Map(); loads = new Map(); loading = null;
-        resourceRead = null;
+        resourceRead = null; serverCompleted = new Set();
         chapters = []; rows = []; partial = true; activeId = ''; nextAt = 0;
         if (changed && env.running()) env.halt('课程已切换，请确认新课程后开始');
     }
@@ -1763,6 +1781,7 @@
         return nativeNodes.get(String(id)) || null;
     }
     function completion(item, dir) {
+        if (item && serverCompleted.has(String(item.id))) return { known: true, complete: true };
         if (resource) {
             const detail = resource.viewer?.designData;
             const currentDetail = String(detail?.id || '') === String(item.id) ? detail : null;
@@ -1925,6 +1944,7 @@
         for (const [id, load] of loads) if (!load.seen) loads.delete(id);
     }
     function loadDirectory(retry) {
+        if (retry) serverCompleted.clear();
         sync(); settleLoad();
         if (retry) for (const load of loads.values()) { load.attempts = 0; load.retryAt = 0; }
         if (!study() || !directory || resource && !resource.key) return;
@@ -2332,7 +2352,25 @@
         if (q.kind === 'blank') return U._blankControls($root).length ? U._fill_blanks($root, answer, valid) : U._fill_text($root, answer, valid);
         return U._fill_text($root, answer, valid);
     }
-    return { study, assessment, sync, tick, stop, begin: () => { stop(); seekPending = true; }, facade: () => { sync(); return facade; }, loadDirectory,
+    function markComplete(id) {
+        const key = String(id == null ? '' : id);
+        if (!key) return;
+        serverCompleted.add(key);
+        const page = pages.get(key);
+        if (page) {
+            page.known = true;
+            page.complete = true;
+            const raw = page.raw;
+            if (raw && typeof raw === 'object') {
+                if ('stuProcess' in raw || !resource) raw.stuProcess = 100;
+                if ('studentProgress' in raw) raw.studentProgress = 100;
+                if ('studyPercent' in raw) raw.studyPercent = 100;
+                if ('studentStudyRecord' in raw) raw.studentStudyRecord = Object.assign({}, raw.studentStudyRecord || {}, { speed: 100 });
+            }
+        }
+        sync(true);
+    }
+    return { study, assessment, sync, tick, stop, begin: () => { stop(); seekPending = true; }, facade: () => { sync(); return facade; }, loadDirectory, markComplete,
         collectQuestions, readQuestion, fill, mediaNodes,
         position: () => { const nodes = mediaNodes(), media = nodes.find(node => !node.ended) || nodes[0]; return media && media.duration > 0 ? Math.round(media.currentTime / media.duration * 100) : null; },
         diagnostics: () => ({ platform: 'icve', tasks: rows.length, incompleteDirectory: partial, unknown: rows.filter(r => !r.page.known).length,
@@ -2360,11 +2398,11 @@
         return true;
     }
     if (!claimRuntime()) {
-        console.info('[Ulearn-Helper][trace] duplicate_runtime_skipped code=4.21.16');
+        console.info('[Ulearn-Helper][trace] duplicate_runtime_skipped code=4.21.17');
         return;
     }
     const RuntimeTrace = {
-        codeVersion: '4.21.16',
+        codeVersion: '4.21.17',
         instance: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
         events: [], limit: 200,
         record(event, data) {
@@ -3994,18 +4032,28 @@
             vm=vm || _ulCourseVM();
             const catalog=_ulCourseCatalog(vm), current=this.read(vm,'currentPage',null);
             const shared=typeof _ulCatalogState!=='undefined' && _ulCatalogState && _ulCatalogState.vm===vm ? _ulCatalogState : this.catalogCache && this.catalogCache.vm===vm ? this.catalogCache : null;
+            const directState = typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof IcveDirect !== 'undefined' ? IcveDirect.state : null;
+            const icveDirectRunning = !!(directState && directState.running);
+            const direct = directState && icveDirectRunning && Number(directState.todoTotal) > 0 ? {
+                running: true,
+                done: Number(directState.done || 0),
+                total: Number(directState.todoTotal || 0),
+                percent: Math.min(100, Math.round(Number(directState.done || 0) / Math.max(1, Number(directState.todoTotal || 1)) * 100)),
+                taskId: String(directState.currentId || ''),
+                taskName: String(directState.currentName || ''),
+            } : null;
             const rows=(catalog?catalog.rows:[]).map((r,i)=>{
                 const loaded=this.read(r.section,'isRecordLoaded',true) && !(shared && shared.failures.has(r.section));
                 const record=this.read(r.page,'record',{}), complete=loaded && Number(this.read(record,'status',0))===1;
-                return {...r,index:i,title:String(this.read(r.page,'name','页面 '+(i+1))),sectionTitle:String(this.read(r.section,'name','')),chapterTitle:String(this.read(r.chapter,'name','')),known:!!loaded,complete,active:r.page===current};
+                const pageId = String(this.read(r.page,'id',''));
+                return {...r,index:i,title:String(this.read(r.page,'name','页面 '+(i+1))),sectionTitle:String(this.read(r.section,'name','')),chapterTitle:String(this.read(r.chapter,'name','')),known:!!loaded,complete,active:r.page===current,directActive:!!(direct && direct.taskId && pageId === direct.taskId)};
             });
             const completed=rows.filter(r=>r.complete).length, unknown=rows.filter(r=>!r.known).length;
             const chapters=this.read(vm && vm.course,'chapters',[]);
             const partial=!catalog || !!catalog.partial || Array.isArray(chapters) && chapters.some(c=>!this.read(c,'isHide',false) && !this.read(c,'canStudy',false) && !this.read(c,'sections',[]).length);
             let position=typeof Icve !== 'undefined' && Icve ? Icve.position() : null;
             try { const video=typeof Icve !== 'undefined' && Icve ? null : _ulVideoProgress(_ulVideoNodes(),0); if(video && Number(video.d)>0)position=Math.min(100,Math.max(0,Math.round(Number(video.c||0)/Number(video.d)*100))); } catch(e) { }
-            const icveDirectRunning = typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof IcveDirect !== 'undefined' && IcveDirect.state.running;
-            return {vm,catalog,rows,completed,unknown,partial,current,position,total:rows.length,percent:rows.length?Math.round(completed/rows.length*100):0,running:!!youxueyuan.timer || icveDirectRunning,title:String(this.read(vm && vm.course,'name','课程学习进度')),message:this.message};
+            return {vm,catalog,rows,completed,unknown,partial,current,position,direct,total:rows.length,percent:rows.length?Math.round(completed/rows.length*100):0,running:!!youxueyuan.timer || icveDirectRunning,title:String(this.read(vm && vm.course,'name','课程学习进度')),message:this.message};
         },
         load(snapshot) {
             if (typeof Icve !== 'undefined' && Icve) { Icve.loadDirectory(); return; }
@@ -4082,15 +4130,18 @@
             this.mount();this.root.hidden=false;const snapshot=this.state();this.load(snapshot);this.render(snapshot);
         },
         render(s) {
-            const signature=JSON.stringify([s.title,s.running,s.message,s.position,s.partial,this.filter,this.limit,s.rows.map(r=>[r.title,r.sectionTitle,r.chapterTitle,r.known,r.complete,r.active])]);
+            const signature=JSON.stringify([s.title,s.running,s.message,s.position,s.direct,s.partial,this.filter,this.limit,s.rows.map(r=>[r.title,r.sectionTitle,r.chapterTitle,r.known,r.complete,r.active,r.directActive])]);
             if(signature===this.signature)return;this.signature=signature;
-            const esc=x=>this.esc(x),current=s.rows.find(r=>r.active),complete=s.total>0 && !s.unknown && !s.partial && s.completed===s.total;
-            const filtered=s.rows.filter(r=>this.filter==='completed'?r.complete:this.filter==='pending'?!r.complete:this.filter==='running'?r.active && s.running:true);
+            const esc=x=>this.esc(x),current=s.rows.find(r=>r.directActive)||s.rows.find(r=>r.active),complete=s.total>0 && !s.unknown && !s.partial && s.completed===s.total;
+            const filtered=s.rows.filter(r=>this.filter==='completed'?r.complete:this.filter==='pending'?!r.complete:this.filter==='running'?(r.directActive||r.active) && s.running:true);
             const oldFocus=document.activeElement && this.root.contains(document.activeElement) ? document.activeElement.getAttribute('data-focus') : null;
+            const currentPath=current?[current.chapterTitle,current.sectionTitle].filter(Boolean).join(' / '):'';
+            const cardTitle=s.direct?(s.direct.taskName||(current?current.title:'正在直提…')):current?current.title:s.total?'尚未选择具体页面':'等待课程目录加载';
+            const cardSub=s.direct?(currentPath||'直接提交完成状态'):current?currentPath:'可直接查看目录进度，无需逐页进入';
             this.root.innerHTML=`<div class="ud-shell"><header class="ud-top"><div><div class="ud-brand">Ulearn-Helper</div><div class="ud-muted">学习工作台 · v${esc(GM_info.script.version)}</div></div><div class="ud-actions"><button data-ud="settings" data-focus="settings">设置</button><button data-ud="original" data-focus="original">返回原课件</button></div></header>
             <h1>${esc(s.title)}</h1><div class="ud-grid"><section class="ud-card"><h2>平台确认的页面进度</h2><div class="ud-percent">${s.partial?'—':s.percent}<span class="ud-muted"> %</span></div><progress max="${Math.max(1,s.total)}" value="${s.completed}" aria-label="已完成页面比例"></progress><div class="ud-stats"><div><b>${s.completed}</b>已完成</div><div><b>${s.total-s.completed-s.unknown}</b>未完成</div><div><b>${s.unknown}</b>未读取</div><div><b>${s.total}</b>可学习页面</div></div><p class="ud-muted">依据已加载目录和平台记录。${s.partial?'课程目录仍在加载，进度暂不完整。':s.unknown?'未读取记录不会计为已完成。':'隐藏及受限页面不计入上述总数。'}</p></section>
-            <section class="ud-card"><h2>${complete?'学习项目已完成':s.running?'正在运行':'当前任务'}</h2><div class="ud-current">${esc(current?current.title:s.total?'尚未选择具体页面':'等待课程目录加载')}</div><div class="ud-muted">${esc(current?[current.chapterTitle,current.sectionTitle].filter(Boolean).join(' / '):'可直接查看目录进度，无需逐页进入')}</div>${current && s.position!==null?`<progress max="100" value="${s.position}" aria-label="当前视频播放位置"></progress><div class="ud-muted">当前视频播放位置 ${s.position}% · 完成仍以平台记录为准</div>`:''}<div class="ud-status" role="status">${esc(complete?'所有已加载的可学习页面均已完成。':s.message)}</div><div class="ud-actions ud-footer"><button class="ud-primary" data-ud="${s.running?'pause':'start'}" data-focus="run" ${!s.total||complete?'disabled':''}>${s.running?'暂停运行':'开始运行'}</button>${typeof IS_ICVE!=='undefined' && IS_ICVE ? `<button type="button" data-ud="direct" data-focus="direct" ${!s.total||complete||s.running?'disabled':''}>直接提交完成状态</button>` : ''}<button data-ud="retry" data-focus="retry">重试读取进度</button></div></section></div>
-            <section class="ud-card"><h2>页面目录</h2><div class="ud-actions">${[['all','全部'],['running','运行中'],['pending','未完成'],['completed','已完成']].map(([id,name])=>`<button data-ud="filter" data-filter="${id}" data-focus="${id}" aria-pressed="${this.filter===id}" class="${this.filter===id?'ud-selected':''}">${name}</button>`).join('')}</div><div class="ud-pages">${filtered.length?filtered.slice(0,this.limit).map(r=>`<article class="ud-row"><div><div class="ud-row-title">${esc(r.title)}</div><div class="ud-muted">${esc([r.chapterTitle,r.sectionTitle].filter(Boolean).join(' / '))}</div></div><span class="ud-badge ${r.complete?'ud-done':r.active&&s.running?'ud-running':''}">${r.complete?'已完成':!r.known?'未读取':r.active&&s.running?'运行中':'未完成'}</span><button data-ud="view" data-row="${r.index}" data-focus="row-${r.index}">查看课件</button></article>`).join(''):'<div class="ud-empty">'+(s.total?'此分类暂无页面':'课程目录加载中。')+'</div>'}</div>${filtered.length>this.limit?'<button data-ud="more" data-focus="more">显示更多页面</button>':''}</section></div>`;
+            <section class="ud-card"><h2>${complete?'学习项目已完成':s.running?'正在运行':'当前任务'}</h2><div class="ud-current">${esc(cardTitle)}</div><div class="ud-muted">${esc(cardSub)}</div>${s.direct?`<progress max="100" value="${s.direct.percent}" aria-label="直接提交进度"></progress><div class="ud-muted">直接提交进度 ${s.direct.done} / ${s.direct.total}（${s.direct.percent}%）· 无需逐秒播放</div>`:current && s.position!==null?`<progress max="100" value="${s.position}" aria-label="当前视频播放位置"></progress><div class="ud-muted">当前视频播放位置 ${s.position}% · 完成仍以平台记录为准</div>`:''}<div class="ud-status" role="status">${esc(complete?'所有已加载的可学习页面均已完成。':s.message)}</div><div class="ud-actions ud-footer"><button class="ud-primary" data-ud="${s.running?'pause':'start'}" data-focus="run" ${!s.total||complete?'disabled':''}>${s.running?'暂停运行':'开始运行'}</button>${typeof IS_ICVE!=='undefined' && IS_ICVE ? `<button type="button" data-ud="direct" data-focus="direct" ${!s.total||complete||s.running?'disabled':''}>直接提交完成状态</button>` : ''}<button data-ud="retry" data-focus="retry">重试读取进度</button></div></section></div>
+            <section class="ud-card"><h2>页面目录</h2><div class="ud-actions">${[['all','全部'],['running','运行中'],['pending','未完成'],['completed','已完成']].map(([id,name])=>`<button data-ud="filter" data-filter="${id}" data-focus="${id}" aria-pressed="${this.filter===id}" class="${this.filter===id?'ud-selected':''}">${name}</button>`).join('')}</div><div class="ud-pages">${filtered.length?filtered.slice(0,this.limit).map(r=>`<article class="ud-row"><div><div class="ud-row-title">${esc(r.title)}</div><div class="ud-muted">${esc([r.chapterTitle,r.sectionTitle].filter(Boolean).join(' / '))}</div></div><span class="ud-badge ${r.complete?'ud-done':(r.directActive||r.active)&&s.running?'ud-running':''}">${r.complete?'已完成':!r.known?'未读取':(r.directActive||r.active)&&s.running?'运行中':'未完成'}</span><button data-ud="view" data-row="${r.index}" data-focus="row-${r.index}">查看课件</button></article>`).join(''):'<div class="ud-empty">'+(s.total?'此分类暂无页面':'课程目录加载中。')+'</div>'}</div>${filtered.length>this.limit?'<button data-ud="more" data-focus="more">显示更多页面</button>':''}</section></div>`;
             if (!complete) this.root.querySelector('[data-ud=start]')?.removeAttribute('disabled');
             if(oldFocus){const el=Array.from(this.root.querySelectorAll('[data-focus]')).find(el=>el.getAttribute('data-focus')===oldFocus);if(el)el.focus({preventScroll:true});}
         }
