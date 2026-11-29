@@ -3,7 +3,7 @@
 // @name:zh-CN   Ulearn-Helper · OmniCourse (OMC)
 // @name:en      Ulearn-Helper · OmniCourse (OMC)
 // @namespace    http://tampermonkey.net/
-// @version      5.0.5
+// @version      5.0.6
 // @description  OmniCourse (OMC)：支持优学院、智慧职教、超星学习通、知道智慧树、中国大学MOOC 的自动暂停原视频、协议直提/播放控制、AI 智能答题与现代工作台。
 // @homepageURL  https://github.com/ghost0190/Ulearn-Helper
 // @supportURL   https://github.com/ghost0190/Ulearn-Helper/issues
@@ -235,7 +235,7 @@
      * ------------------------------------------------------------------ */
     const state = { token: '', bearer: '', ssoToken: '', studentId: '', platform: PLATFORM, log: [], tokenFrom: '', authError: '' };
     // 构建指纹：诊断输出里带上，更新没生效时一眼能看出来
-    state.buildTag = '5.0.5/omc';
+    state.buildTag = '5.0.6/omc';
     const say = text => { try { env.say(text); } catch (e) { } };
     const trace = (kind, detail) => { state.log.push({ t: Date.now(), kind, detail }); if (state.log.length > 200) state.log.shift(); };
 
@@ -1692,8 +1692,8 @@
     // BEGIN ICVE STUDY ADAPTER
     function createIcveStudy(env) {
     const doc = env.document, win = env.window;
-    const questionRoots = '.content-item, .subjectDet, .q_content';
-    const optionSelectors = ['label[class*="group-item"]', '.optionList > div', '.questionOptions .q_option', '.option-item'];
+    const questionRoots = '.content-item, .subjectDet, .q_content, .topic-item, .question-box, .questionItem, .exam-question, [class*="question-card"], [class*="subject-item"]';
+    const optionSelectors = ['label[class*="group-item"]', '.optionList > div', '.questionOptions .q_option', '.option-item', '.el-radio-group .el-radio', '.el-checkbox-group .el-checkbox', '.ant-radio-group .ant-radio-wrapper', '.ant-checkbox-group .ant-checkbox-wrapper', '.question-options li', '.answer-options > div', '.answer-options li'];
     const ignored = '.ul-panel, .ul-ovl, #ul-dashboard';
     let revision = 0, courseKey = '', directory = null, chapters = [], rows = [], partial = true;
     let pages = new Map(), sections = new Map(), loads = new Map(), loading = null;
@@ -2218,6 +2218,19 @@
         if (Date.now() - task.since > 6000) waitForRecord('正在读取文档／图文');
         else status('正在加载文档／图文');
     }
+    function findPracticeNextButton() {
+        const btns = Array.from(doc.querySelectorAll('button, a, [role="button"], .el-pagination .btn-next, .ivu-page-next'));
+        return btns.find(el => {
+            if (!visible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+            if (el.classList.contains('is-disabled') || el.classList.contains('ivu-page-disabled') || el.classList.contains('disabled')) return false;
+            const txt = clean(el.textContent);
+            if (/交卷|提交|完成答题|保存并提交/.test(txt)) return false;
+            if (/^(?:下一题|下一道|下题|下一小题)$/.test(txt)) return true;
+            const title = clean(el.getAttribute('title') || el.getAttribute('aria-label') || '');
+            if (/下一题|下一道/.test(title)) return true;
+            return (el.matches('.el-pagination .btn-next, .ivu-page-next, [class*="next-question"], [class*="nextQuestion"]') && !/下一页/.test(txt));
+        }) || null;
+    }
     async function practiceTick(state) {
         const detail = findVM('.shiti', vm => vm.sjData);
         if (detail && Number(detail.sjData.submitStatus) === 1) { waitForRecord('练习已完成'); return; }
@@ -2244,6 +2257,17 @@
                 state.practiceRetryAt = Date.now() + 30000;
                 if (state.practiceAttempts >= 3) env.halt('练习连续处理失败，已暂停；请核对答案来源和题目控件');
                 else status('练习部分题目没有有效答案或填写失败，30 秒后重试（' + state.practiceAttempts + '/3）');
+                return;
+            }
+            const nextBtn = findPracticeNextButton();
+            const sig = questions.map(q => q.title + '||' + (q.options || []).join(',')).join('###');
+            state.practiceSeen = state.practiceSeen || new Set();
+            if (nextBtn && sig && !state.practiceSeen.has(sig) && state.practiceSeen.size < 100) {
+                state.practiceSeen.add(sig);
+                state.practiceAttempts = 0;
+                state.practiceRetryAt = Date.now() + 900;
+                try { nextBtn.click(); } catch (e) { }
+                status('当前题目已填写，自动读取下一题…');
                 return;
             }
             state.practiceDone = true;
@@ -2336,7 +2360,7 @@
     }
     function readQuestion(root, kinds) {
         if (!root || !root.matches(questionRoots) || root.closest(ignored)) return null;
-        const titleEl = root.querySelector('.questions-content [class*="title-content"], .titleTest span:not(.xvhao), h2, h3, h4, h5, h6, .q_title, .question-title, .divQuestionTitle, [name="fillblankTitle"]');
+        const titleEl = root.querySelector('.questions-content [class*="title-content"], .titleTest span:not(.xvhao), h2, h3, h4, h5, h6, .q_title, .question-title, .divQuestionTitle, [name="fillblankTitle"], .subject-title, .topic-title, .stem-content');
         if (!titleEl) return null;
         const clone = titleEl.cloneNode(true);
         clone.querySelectorAll('script, style, .q_score, [name*="questionIndex"], .xvhao').forEach(el => el.remove());
@@ -2529,6 +2553,9 @@ function createOmcPlatforms(env) {
         }
     } catch (e) { }
 
+    const QUIZ_TITLE_RE = /(?:^(?:随堂|章节|单元|课后|在线|期中|期末)?(?:测验|测试|小测|练习|作业|考试|自测|习题)(?:\s*(?:题|\d+|[（(])|$)|(?:章节测验|随堂测验|随堂练习|课后练习|课后作业|单元测验|单元测试|在线测试|在线作业|期中考试|期末考试)(?:\s*\d*|\s*[（(].*)?$)/;
+    const isQuizItem = (name, typeAttr) => /work|exam|quiz|test|homework/i.test(String(typeAttr || '')) || QUIZ_TITLE_RE.test(clean(name));
+
     const cx = {
         id: 'chaoxing',
         name: '超星学习通',
@@ -2560,8 +2587,10 @@ function createOmcPlatforms(env) {
                 const active = el.classList.contains('posCatalog_active') || el.classList.contains('currents') || !!el.querySelector('.posCatalog_active');
                 const chapterEl = el.closest('.posCatalog_level, .chapter_item, .units');
                 const chapterTitle = clean(chapterEl && chapterEl.querySelector('.posCatalog_title, h3')?.textContent || '课程目录');
+                const jobType = clean(el.getAttribute('data-type') || el.getAttribute('jobtype') || '');
+                const isQuiz = isQuizItem(name, jobType);
                 rows.push({
-                    id, name, sectionTitle: name, chapterTitle, complete, known: true, active, el,
+                    id, name, sectionTitle: name, chapterTitle, complete, known: true, active, isQuiz, el,
                     select: () => {
                         const target = el.querySelector('.posCatalog_name, a') || el;
                         try { target.click(); return true; } catch (e) { return false; }
@@ -2572,7 +2601,7 @@ function createOmcPlatforms(env) {
         },
         advanceNext() {
             const rows = this.scanCatalog();
-            const nextRow = rows.find(r => !r.complete && !r.active);
+            const nextRow = rows.find(r => !r.complete && !r.active && !r.isQuiz) || rows.find(r => !r.complete && !r.active);
             if (nextRow) { nextRow.select(); return true; }
             const nextBtn = doc.querySelector('.prev_next.next, #prevNextFocusNext, .orientationright');
             if (nextBtn) { try { nextBtn.click(); return true; } catch (e) { } }
@@ -2802,8 +2831,9 @@ function createOmcPlatforms(env) {
                 const active = el.classList.contains('current_play') || el.classList.contains('active');
                 const chEl = el.closest('.chapter, .el-collapse-item');
                 const chapterTitle = clean(chEl && chEl.querySelector('.chapter-name, .el-collapse-item__header')?.textContent || '课程视频');
+                const isQuiz = isQuizItem(name, el.getAttribute('data-type'));
                 rows.push({
-                    id, name, sectionTitle: name, chapterTitle, complete, known: true, active, el,
+                    id, name, sectionTitle: name, chapterTitle, complete, known: true, active, isQuiz, el,
                     select: () => { try { (el.querySelector('.catalogue_title') || el).click(); return true; } catch (e) { return false; } },
                 });
             }
@@ -2915,8 +2945,9 @@ function createOmcPlatforms(env) {
                 const active = el.classList.contains('current') || el.classList.contains('active');
                 const chEl = el.closest('.chapter, .u-learn-module');
                 const chapterTitle = clean(chEl && chEl.querySelector('.u-learn-moduletitle, .chapter-title')?.textContent || '教学单元');
+                const isQuiz = isQuizItem(name, el.getAttribute('data-type'));
                 rows.push({
-                    id, name, sectionTitle: name, chapterTitle, complete, known: true, active, el,
+                    id, name, sectionTitle: name, chapterTitle, complete, known: true, active, isQuiz, el,
                     select: () => { try { (el.querySelector('.name, a') || el).click(); return true; } catch (e) { return false; } },
                 });
             }
@@ -3004,7 +3035,8 @@ function createOmcPlatforms(env) {
                 id: () => r.id,
                 name: () => r.name,
                 record: () => ({ status: () => (r.complete ? 1 : 0) }),
-                type: 'media',
+                type: r.isQuiz ? 'practice' : 'media',
+                isQuiz: !!r.isQuiz,
             };
             const section = { name: () => r.sectionTitle || r.name, pages: () => [page], isRecordLoaded: () => r.known };
             const chapter = { name: () => r.chapterTitle || '课程目录', sections: () => [section] };
@@ -3075,7 +3107,7 @@ function createOmcPlatforms(env) {
         return;
     }
     const RuntimeTrace = {
-        codeVersion: '5.0.5',
+        codeVersion: '5.0.6',
         instance: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
         events: [], limit: 200,
         record(event, data) {
@@ -4886,6 +4918,7 @@ function createOmcPlatforms(env) {
         esc(x) { return String(x==null?'':x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); },
         state(vm) {
             vm=vm || _ulCourseVM();
+            const QUIZ_TITLE_RE = /(?:^(?:随堂|章节|单元|课后|在线|期中|期末)?(?:测验|测试|小测|练习|作业|考试|自测|习题)(?:\s*(?:题|\d+|[（(])|$)|(?:章节测验|随堂测验|随堂练习|课后练习|课后作业|单元测验|单元测试|在线测试|在线作业|期中考试|期末考试)(?:\s*\d*|\s*[（(].*)?$)/;
             const catalog=_ulCourseCatalog(vm), current=this.read(vm,'currentPage',null);
             const shared=typeof _ulCatalogState!=='undefined' && _ulCatalogState && _ulCatalogState.vm===vm ? _ulCatalogState : this.catalogCache && this.catalogCache.vm===vm ? this.catalogCache : null;
             const directState = typeof IcveDirect !== 'undefined' && IcveDirect.state && ((typeof IS_ICVE !== 'undefined' && IS_ICVE) || (IcveDirect.state.targets && IcveDirect.state.targets.length)) ? IcveDirect.state : null;
@@ -4904,7 +4937,12 @@ function createOmcPlatforms(env) {
                 const pageId = String(this.read(r.page,'id',''));
                 const record=this.read(r.page,'record',{});
                 const complete=(loaded && Number(this.read(record,'status',0))===1) || directCompletedSet.has(pageId);
-                return {...r,index:i,pageId,title:String(this.read(r.page,'name','页面 '+(i+1))),sectionTitle:String(this.read(r.section,'name','')),chapterTitle:String(this.read(r.chapter,'name','')),known:!!(loaded || directCompletedSet.has(pageId)),complete,active:r.page===current,directActive:!!(direct && direct.taskId && pageId === direct.taskId)};
+                const title=String(this.read(r.page,'name','页面 '+(i+1)));
+                const pageType=String(this.read(r.page,'type','')||'').toLowerCase();
+                const rawType=r.page && r.page.raw ? String(r.page.raw.fileType||'').toLowerCase() : '';
+                const rawNrlx=r.page && r.page.raw && r.page.raw.nrlx!=null ? Number(r.page.raw.nrlx) : NaN;
+                const isQuiz = pageType==='practice' || pageType==='exam' || pageType==='quiz' || !!this.read(r.page,'isQuiz',false) || rawType==='practice' || rawType==='exam' || [4,5,6,9].includes(rawNrlx) || QUIZ_TITLE_RE.test(title.trim());
+                return {...r,index:i,pageId,title,sectionTitle:String(this.read(r.section,'name','')),chapterTitle:String(this.read(r.chapter,'name','')),known:!!(loaded || directCompletedSet.has(pageId)),complete,isQuiz,active:r.page===current,directActive:!!(direct && direct.taskId && pageId === direct.taskId)};
             });
             let partial=!catalog || !!catalog.partial || (()=>{const ch=this.read(vm && vm.course,'chapters',[]);return Array.isArray(ch) && ch.some(c=>!this.read(c,'isHide',false) && !this.read(c,'canStudy',false) && !this.read(c,'sections',[]).length);})();
             if (directState && Array.isArray(directState.targets) && directState.targets.length && (icveDirectRunning || directState.summary)) {
@@ -4923,7 +4961,8 @@ function createOmcPlatforms(env) {
                                 title: t.name || (matched ? matched.title : '任务 ' + (i + 1)),
                                 sectionTitle: (matched && matched.sectionTitle) || t.sectionTitle || (t.kind === 'media' ? '视频/音频' : '文档/图文'),
                                 chapterTitle: (matched && matched.chapterTitle) || t.chapterTitle || '课程完整目录',
-                                known: true, complete: done, active: matched ? matched.active : false,
+                                known: true, complete: done, isQuiz: t.kind === 'practice' || t.kind === 'exam',
+                                active: matched ? matched.active : false,
                                 directActive: !!(direct && direct.taskId && t.id === direct.taskId),
                             };
                         });
@@ -4932,9 +4971,13 @@ function createOmcPlatforms(env) {
                 }
             }
             const completed=rows.filter(r=>r.complete).length, unknown=rows.filter(r=>!r.known).length;
+            const studyRows=rows.filter(r=>!r.isQuiz);
+            const studyCompleted=studyRows.filter(r=>r.complete).length, studyUnknown=studyRows.filter(r=>!r.known).length;
+            const studyTotal=studyRows.length, studyPercent=studyTotal?Math.round(studyCompleted/studyTotal*100):0;
+            const excludedQuizCount=rows.length-studyTotal;
             let position=typeof Icve !== 'undefined' && Icve ? Icve.position() : null;
             try { const video=typeof Icve !== 'undefined' && Icve ? null : _ulVideoProgress(_ulVideoNodes(),0); if(video && Number(video.d)>0)position=Math.min(100,Math.max(0,Math.round(Number(video.c||0)/Number(video.d)*100))); } catch(e) { }
-            return {vm,catalog,rows,completed,unknown,partial,current,position,direct,total:rows.length,percent:rows.length?Math.round(completed/rows.length*100):0,running:!!youxueyuan.timer || icveDirectRunning,title:String(this.read(vm && vm.course,'name','课程学习进度')),message:this.message};
+            return {vm,catalog,rows,completed,unknown,studyTotal,studyCompleted,studyUnknown,studyPercent,excludedQuizCount,partial,current,position,direct,total:rows.length,percent:rows.length?Math.round(completed/rows.length*100):0,running:!!youxueyuan.timer || icveDirectRunning,title:String(this.read(vm && vm.course,'name','课程学习进度')),message:this.message};
         },
         load(snapshot) {
             if (typeof Icve !== 'undefined' && Icve) { Icve.loadDirectory(); return; }
@@ -5027,18 +5070,24 @@ function createOmcPlatforms(env) {
             this.mount();this.root.hidden=false;const snapshot=this.state();this.load(snapshot);this.render(snapshot);
         },
         render(s) {
-            const signature=JSON.stringify([s.title,s.running,s.message,s.position,s.direct,s.partial,this.filter,this.limit,s.rows.map(r=>[r.title,r.sectionTitle,r.chapterTitle,r.known,r.complete,r.active,r.directActive])]);
+            const dTotal = typeof s.studyTotal === 'number' ? s.studyTotal : s.total;
+            const dCompleted = typeof s.studyCompleted === 'number' ? s.studyCompleted : s.completed;
+            const dUnknown = typeof s.studyUnknown === 'number' ? s.studyUnknown : s.unknown;
+            const dPercent = typeof s.studyPercent === 'number' ? s.studyPercent : s.percent;
+            const dExcluded = Number(s.excludedQuizCount || 0);
+            const signature=JSON.stringify([s.title,s.running,s.message,s.position,s.direct,s.partial,dTotal,dCompleted,dExcluded,this.filter,this.limit,s.rows.map(r=>[r.title,r.sectionTitle,r.chapterTitle,r.known,r.complete,r.isQuiz,r.active,r.directActive])]);
             if(signature===this.signature)return;this.signature=signature;
-            const esc=x=>this.esc(x),current=s.rows.find(r=>r.directActive)||s.rows.find(r=>r.active),complete=s.total>0 && !s.unknown && !s.partial && s.completed===s.total;
-            const filtered=s.rows.filter(r=>this.filter==='completed'?r.complete:this.filter==='pending'?!r.complete:this.filter==='running'?(r.directActive||r.active) && s.running:true);
+            const esc=x=>this.esc(x),current=s.rows.find(r=>r.directActive)||s.rows.find(r=>r.active),complete=dTotal>0 && !dUnknown && !s.partial && dCompleted===dTotal;
+            const filtered=s.rows.filter(r=>this.filter==='completed'?r.complete:this.filter==='pending'?!r.complete && !r.isQuiz:this.filter==='running'?(r.directActive||r.active) && s.running:true);
             const oldFocus=document.activeElement && this.root.contains(document.activeElement) ? document.activeElement.getAttribute('data-focus') : null;
             const currentPath=current?[current.chapterTitle,current.sectionTitle].filter(Boolean).join(' / '):'';
-            const cardTitle=s.direct?(s.direct.taskName||(current?current.title:'正在直提…')):current?current.title:s.total?'尚未选择具体页面':'等待课程目录加载';
+            const cardTitle=s.direct?(s.direct.taskName||(current?current.title:'正在直提…')):current?current.title:dTotal?'尚未选择具体页面':'等待课程目录加载';
             const cardSub=s.direct?(currentPath||'直接提交完成状态'):current?currentPath:'可直接查看目录进度，无需逐页进入';
+            const quizNote = dExcluded ? `已自动排除 ${dExcluded} 个刷课题目/测验，不计入总进度。` : '隐藏及受限页面不计入上述总数。';
             this.root.innerHTML=`<div class="ud-shell"><header class="ud-top"><div><div class="ud-brand">OmniCourse <span class="ud-badge">OMC</span></div><div class="ud-muted">多平台学习工作台 · v${esc(GM_info.script.version)}</div></div><div class="ud-actions"><button data-ud="pauseVideo" data-focus="pauseVideo" title="静音并暂停后台正在播放的原视频">⏸ 原视频</button><button data-ud="panel" data-focus="panel" title="关闭全屏工作台并显示悬浮窗">悬浮窗</button><button data-ud="settings" data-focus="settings">设置</button><button data-ud="original" data-focus="original">返回原课件</button></div></header>
-            <h1>${esc(s.title)}</h1><div class="ud-grid"><section class="ud-card"><h2>平台确认的页面进度</h2><div class="ud-percent">${s.partial?'—':s.percent}<span class="ud-muted"> %</span></div><progress max="${Math.max(1,s.total)}" value="${s.completed}" aria-label="已完成页面比例"></progress><div class="ud-stats"><div><b>${s.completed}</b>已完成</div><div><b>${s.total-s.completed-s.unknown}</b>未完成</div><div><b>${s.unknown}</b>未读取</div><div><b>${s.total}</b>可学习页面</div></div><p class="ud-muted">依据已加载目录和平台记录。${s.partial?'课程目录仍在加载，进度暂不完整。':s.unknown?'未读取记录不会计为已完成。':'隐藏及受限页面不计入上述总数。'}</p></section>
-            <section class="ud-card"><h2>${complete?'学习项目已完成':s.running?'正在运行':'当前任务'}</h2><div class="ud-current">${esc(cardTitle)}</div><div class="ud-muted">${esc(cardSub)}</div>${s.direct?`<progress max="100" value="${s.direct.percent}" aria-label="直接提交进度"></progress><div class="ud-muted">直接提交进度 ${s.direct.done} / ${s.direct.total}（${s.direct.percent}%）· 无需逐秒播放</div>`:current && s.position!==null?`<progress max="100" value="${s.position}" aria-label="当前视频播放位置"></progress><div class="ud-muted">当前视频播放位置 ${s.position}% · 完成仍以平台记录为准</div>`:''}<div class="ud-status" role="status">${esc(complete?'所有已加载的可学习页面均已完成。':s.message)}</div><div class="ud-actions ud-footer"><button class="ud-primary" data-ud="${s.running?'pause':'start'}" data-focus="run" ${!s.total||complete?'disabled':''}>${s.running?'暂停运行':'开始运行'}</button>${typeof IS_ICVE!=='undefined' && IS_ICVE ? `<button type="button" data-ud="direct" data-focus="direct" ${!s.total||complete||s.running?'disabled':''}>直接提交完成状态</button>` : ''}<button data-ud="retry" data-focus="retry">重试读取进度</button></div></section></div>
-            <section class="ud-card"><h2>页面目录</h2><div class="ud-actions">${[['all','全部'],['running','运行中'],['pending','未完成'],['completed','已完成']].map(([id,name])=>`<button data-ud="filter" data-filter="${id}" data-focus="${id}" aria-pressed="${this.filter===id}" class="${this.filter===id?'ud-selected':''}">${name}</button>`).join('')}</div><div class="ud-pages">${filtered.length?filtered.slice(0,this.limit).map(r=>`<article class="ud-row"><div><div class="ud-row-title">${esc(r.title)}</div><div class="ud-muted">${esc([r.chapterTitle,r.sectionTitle].filter(Boolean).join(' / '))}</div></div><span class="ud-badge ${r.complete?'ud-done':(r.directActive||r.active)&&s.running?'ud-running':''}">${r.complete?'已完成':!r.known?'未读取':(r.directActive||r.active)&&s.running?'运行中':'未完成'}</span><button data-ud="view" data-row="${r.index}" data-focus="row-${r.index}" ${r.page?'':'disabled title="由后台协议扫描同步的课程任务"'}>${r.page?'查看课件':'已同步'}</button></article>`).join(''):'<div class="ud-empty">'+(s.total?'此分类暂无页面':'课程目录加载中。')+'</div>'}</div>${filtered.length>this.limit?'<button data-ud="more" data-focus="more">显示更多页面</button>':''}</section></div>`;
+            <h1>${esc(s.title)}</h1><div class="ud-grid"><section class="ud-card"><h2>平台确认的页面进度</h2><div class="ud-percent">${s.partial?'—':dPercent}<span class="ud-muted"> %</span></div><progress max="${Math.max(1,dTotal)}" value="${dCompleted}" aria-label="已完成页面比例"></progress><div class="ud-stats"><div><b>${dCompleted}</b>已完成</div><div><b>${Math.max(0,dTotal-dCompleted-dUnknown)}</b>未完成</div><div><b>${dUnknown}</b>未读取</div><div><b>${dTotal}</b>可学习页面</div></div><p class="ud-muted">依据已加载目录和平台记录。${s.partial?'课程目录仍在加载，进度暂不完整。':dUnknown?'未读取记录不会计为已完成。':quizNote}</p></section>
+            <section class="ud-card"><h2>${complete?'学习项目已完成':s.running?'正在运行':'当前任务'}</h2><div class="ud-current">${esc(cardTitle)}</div><div class="ud-muted">${esc(cardSub)}</div>${s.direct?`<progress max="100" value="${s.direct.percent}" aria-label="直接提交进度"></progress><div class="ud-muted">直接提交进度 ${s.direct.done} / ${s.direct.total}（${s.direct.percent}%）· 无需逐秒播放</div>`:current && s.position!==null?`<progress max="100" value="${s.position}" aria-label="当前视频播放位置"></progress><div class="ud-muted">当前视频播放位置 ${s.position}% · 完成仍以平台记录为准</div>`:''}<div class="ud-status" role="status">${esc(complete?'所有已加载的可学习页面均已完成。':s.message)}</div><div class="ud-actions ud-footer"><button class="ud-primary" data-ud="${s.running?'pause':'start'}" data-focus="run" ${!dTotal||complete?'disabled':''}>${s.running?'暂停运行':'开始运行'}</button>${typeof IS_ICVE!=='undefined' && IS_ICVE ? `<button type="button" data-ud="direct" data-focus="direct" ${!dTotal||complete||s.running?'disabled':''}>直接提交完成状态</button>` : ''}<button data-ud="retry" data-focus="retry">重试读取进度</button></div></section></div>
+            <section class="ud-card"><h2>页面目录</h2><div class="ud-actions">${[['all','全部'],['running','运行中'],['pending','未完成'],['completed','已完成']].map(([id,name])=>`<button data-ud="filter" data-filter="${id}" data-focus="${id}" aria-pressed="${this.filter===id}" class="${this.filter===id?'ud-selected':''}">${name}</button>`).join('')}</div><div class="ud-pages">${filtered.length?filtered.slice(0,this.limit).map(r=>`<article class="ud-row"><div><div class="ud-row-title">${esc(r.title)}</div><div class="ud-muted">${esc([r.chapterTitle,r.sectionTitle].filter(Boolean).join(' / '))}</div></div><span class="ud-badge ${r.isQuiz?'':r.complete?'ud-done':(r.directActive||r.active)&&s.running?'ud-running':''}">${r.isQuiz?'题目(不计进度)':r.complete?'已完成':!r.known?'未读取':(r.directActive||r.active)&&s.running?'运行中':'未完成'}</span><button data-ud="view" data-row="${r.index}" data-focus="row-${r.index}" ${r.page?'':'disabled title="由后台协议扫描同步的课程任务"'}>${r.page?'查看课件':'已同步'}</button></article>`).join(''):'<div class="ud-empty">'+(s.total?'此分类暂无页面':'课程目录加载中。')+'</div>'}</div>${filtered.length>this.limit?'<button data-ud="more" data-focus="more">显示更多页面</button>':''}</section></div>`;
             if (!complete) this.root.querySelector('[data-ud=start]')?.removeAttribute('disabled');
             if(oldFocus){const el=Array.from(this.root.querySelectorAll('[data-focus]')).find(el=>el.getAttribute('data-focus')===oldFocus);if(el)el.focus({preventScroll:true});}
         }
@@ -12977,17 +13026,97 @@ function Clear_Table() {
 }
 //题库
 let panelGen = 0;      // 面板刷新代号：防止上一次未完成的查询把行插进新表格
+let _ulPendingTasks = null;
+function _ulQuestionSig(q) {
+    if (!q) return '';
+    return String(q.title || '').replace(/\s+/g, ' ').trim() + '||' + (Array.isArray(q.options) ? q.options.join('|') : '');
+}
+function _ulFindNextQuestionBtn() {
+    const cleanTxt = s => String(s || '').replace(/\s+/g, ' ').trim();
+    const visibleEl = el => {
+        if (!el || el.isConnected === false || el.hidden || !el.getClientRects().length) return false;
+        try { return getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none'; } catch (e) { return true; }
+    };
+    const sels = 'button, a, [role="button"], .el-pagination .btn-next, .ivu-page-next, .ant-pagination-next, [class*="next-question"], [class*="nextQuestion"], [class*="nextTopic"]';
+    const nodes = Array.from(document.querySelectorAll(sels));
+    for (const el of nodes) {
+        if (!visibleEl(el) || el.closest('.ul-panel, .ul-ovl, #ul-dashboard')) continue;
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+        if (/\b(?:disabled|is-disabled|ivu-page-disabled|ant-pagination-disabled)\b/.test(el.className || '')) continue;
+        const txt = cleanTxt(el.textContent);
+        const title = cleanTxt((el.getAttribute('title') || '') + ' ' + (el.getAttribute('aria-label') || ''));
+        if (/交卷|提交|完成答题|保存并提交|结束考试|上一题|上一道|返回/.test(txt + ' ' + title)) continue;
+        if (/^(?:下一题|下一道|下题|下一小题)(?:\s*[›»>→])?$/.test(txt)) return el;
+        if (/下一题|下一道|下一小题/.test(title)) return el;
+        if (el.matches('.el-pagination .btn-next, .ivu-page-next, .ant-pagination-next, [class*="next-question"], [class*="nextQuestion"], [class*="nextTopic"]') && !/下一页/.test(txt)) return el;
+    }
+    return null;
+}
+async function _ulWaitNextQuestions(seenSigs, gen, timeoutMs) {
+    const deadline = Date.now() + (timeoutMs || 3200);
+    while (Date.now() < deadline) {
+        if (gen !== panelGen) return [];
+        const list = Util._collectQuestions();
+        const fresh = list.filter(q => {
+            const s = _ulQuestionSig(q);
+            return s && !seenSigs.has(s);
+        });
+        if (fresh.length) {
+            await new Promise(r => setTimeout(r, 80));
+            if (gen !== panelGen) return [];
+            return Util._collectQuestions().filter(q => {
+                const s = _ulQuestionSig(q);
+                return s && !seenSigs.has(s);
+            });
+        }
+        await new Promise(r => setTimeout(r, 120));
+    }
+    return [];
+}
 function Get_Answer() {
     let gen = ++panelGen;
     Util._trace('query_clicked', {generation: gen});
     Clear_Table();
     let runAll = function () {
+    (async function () {
+    const seenSigs = new Set();
     const questions = Util._collectQuestions();
     Util._trace('answer_rows_started', {generation: gen, count: questions.length});
-    for (const q of questions) {
-        q.div._ulSeen = gen;
-        if (q.kinds === 'exam') way1(q.div, gen); else way3(q.div, gen);
+    let currentBatch = questions;
+    for (let step = 0; step < 100 && gen === panelGen; step++) {
+        const batch = currentBatch.filter(q => {
+            const s = _ulQuestionSig(q);
+            if (s && seenSigs.has(s)) return false;
+            if (s) seenSigs.add(s);
+            return true;
+        });
+        if (!batch.length) break;
+        const pending = [];
+        _ulPendingTasks = pending;
+        try {
+            for (const q of batch) {
+                q.div._ulSeen = gen;
+                if (q.kinds === 'exam') way1(q.div, gen); else way3(q.div, gen);
+            }
+        } finally {
+            _ulPendingTasks = null;
+        }
+        if (pending.length) {
+            try { await Promise.all(pending); } catch (e) { }
+        }
+        if (gen !== panelGen) return;
+        const nextBtn = _ulFindNextQuestionBtn();
+        if (!nextBtn) break;
+        try {
+            let st = document.querySelector("#server_status");
+            if (st) st.innerText = "正在自动切换下一题…（已处理 " + seenSigs.size + " 题）";
+        } catch (e) { }
+        try { nextBtn.click(); } catch (e) { break; }
+        const nextQs = await _ulWaitNextQuestions(seenSigs, gen, 3200);
+        if (!nextQs.length) break;
+        currentBatch = nextQs;
     }
+    if (gen !== panelGen) return;
     // 一个题块都没认出来：别静默什么都不发生，直接把原因和下一步写在面板里
     try {
         let tb = document.querySelector("#" + answer_table2);
@@ -13002,6 +13131,7 @@ function Get_Answer() {
         }
     } catch (e2) { }
     AiStatus();
+    })();
     };
     // 整卷批量提问（默认开）：1 个请求答完整卷，答案先进本地题库，下面逐题流程直接命中。
     // 关掉或失败时行为与以前完全一致。
@@ -13026,7 +13156,7 @@ function way3(div, gen) {
     const index = read.index, quetype = read.quetype, title_text = read.title;
     let answer_table = document.querySelector("#"+answer_table2);
     if (gen != null && gen !== panelGen) return;                 // 同上
-    answer_table && (async function () {
+    const task = answer_table && (async function () {
         let tr = answer_table.insertRow();
         Util._traceQuestion('answer_row_created', Object.assign({div}, read), {generation: gen, stage: 'homework'});
         let t = tr.insertCell();
@@ -13044,6 +13174,8 @@ function way3(div, gen) {
         ulQuestionActions(tr, ctx);
         await ulAnswerWithRetry(ctx, t, gen);
     })();
+    if (_ulPendingTasks && task) _ulPendingTasks.push(task);
+    return task;
 }
 //考试
 function way1(div, gen) {
@@ -13052,7 +13184,7 @@ function way1(div, gen) {
     const index = read.index, title = read.title, quetype = read.quetype;
     let answer_table = document.querySelector("#"+answer_table2);
     if (gen != null && gen !== panelGen) return;                 // 表格已被新一次查询刷新，丢弃本次结果
-    answer_table && (async function () {
+    const task = answer_table && (async function () {
         let tr = answer_table.insertRow();
         Util._traceQuestion('answer_row_created', Object.assign({div}, read), {generation: gen, stage: 'exam'});
         let t = tr.insertCell();
@@ -13067,6 +13199,8 @@ function way1(div, gen) {
         ulQuestionActions(tr, ctx);
         await ulAnswerWithRetry(ctx, t, gen);
     })();
+    if (_ulPendingTasks && task) _ulPendingTasks.push(task);
+    return task;
 }
 //相似度匹配
 function similar(s, t, f) {
