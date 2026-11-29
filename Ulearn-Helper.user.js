@@ -3,7 +3,7 @@
 // @name:zh-CN   Ulearn-Helper
 // @name:en      Ulearn-Helper
 // @namespace    http://tampermonkey.net/
-// @version      4.21.12
+// @version      4.21.13
 // @description  Ulearn-Helper：支持优学院与智慧职教的学习进度、课件连续播放、目录导航及 AI 练习辅助。
 // @homepageURL  https://github.com/ghost0190/Ulearn-Helper
 // @supportURL   https://github.com/ghost0190/Ulearn-Helper/issues
@@ -229,7 +229,7 @@
      * ------------------------------------------------------------------ */
     const state = { token: '', bearer: '', ssoToken: '', studentId: '', platform: PLATFORM, log: [], tokenFrom: '' };
     // 构建指纹：诊断输出里带上，更新没生效时一眼能看出来
-    state.buildTag = '4.21.12/icve-direct-fix';
+    state.buildTag = '4.21.13/facade-ctx+section-cleanup';
     const say = text => { try { env.say(text); } catch (e) { } };
     const trace = (kind, detail) => { state.log.push({ t: Date.now(), kind, detail }); if (state.log.length > 200) state.log.shift(); };
 
@@ -1159,6 +1159,7 @@
             try { u = new URL(location.href); } catch (e) { return null; }
             const q = k => { const v = u.searchParams.get(k); return v ? String(v) : ''; };
             const vm = (function () { try { return _ulCourseVM ? _ulCourseVM() : null; } catch (e) { return null; } })();
+            const fc = (function () { try { return vm && typeof vm.context === 'function' ? vm.context() : {}; } catch (e) { return {}; } })();
             const info = (vm && (vm.courseInfo || vm.designData || vm.info)) || {};
             const pick = (...keys) => {
                 for (const k of keys) {
@@ -1187,11 +1188,11 @@
                 return '';
             };
             const base = {
-                courseInfoId: q('courseInfoId') || deep('courseInfoId', 'courseInfoid') || pick('courseInfoId', 'id'),
-                courseId: q('courseId') || deep('courseId', 'courseid') || pick('courseId'),
-                classId: q('classId') || deep('classId', 'classid') || pick('classId'),
+                courseInfoId: q('courseInfoId') || fc.courseInfoId || deep('courseInfoId', 'courseInfoid') || pick('courseInfoId', 'id'),
+                courseId: q('courseId') || fc.courseId || deep('courseId', 'courseid') || pick('courseId'),
+                classId: q('classId') || fc.classId || deep('classId', 'classid') || pick('classId'),
                 // 注意不能从 params/store/info 里用 'id' 当 studentId，否则会把课程/课件 id 当成学号跳过 getInfo
-                studentId: pick('studentId', 'userId') || String($w.currentUserId || '') || deep('studentId', 'userId'),
+                studentId: fc.studentId || pick('studentId', 'userId') || String($w.currentUserId || '') || deep('studentId', 'userId'),
                 // 资源库里还有一组 id：课程首页的 id 与 courseInfoId 并不总是同一个
                 id: q('id') || '',
                 token: '',
@@ -1872,7 +1873,31 @@
         currentPage: () => { sync(); return pages.get(activeId) || null; },
         currentSection: () => { sync(); return sections.get(activeId) || null; },
         currentChapter: () => { sync(); return rows.find(row => row.page.id() === activeId)?.chapter || null; },
-        selectPage: page => select(page)
+        selectPage: page => select(page),
+        context: () => {
+            sync();
+            const cat = resource?.catalog || directory;
+            const info = cat?.courseInfo || {};
+            const store = (cat || resource?.viewer)?.$store?.getters?.courseInfo || {};
+            const params = cat?.$route?.params || {};
+            const query = cat?.$route?.query || {};
+            const design = resource?.viewer?.designData || {};
+            const pick = (...keys) => {
+                for (const src of [query, params, store, info, design, cat]) {
+                    for (const k of keys) {
+                        const v = src && src[k];
+                        if (v != null && String(v).trim() !== '') return clean(v);
+                    }
+                }
+                return '';
+            };
+            return {
+                courseInfoId: clean(resource?.route?.courseInfoId || pick('courseInfoId', 'courseInfoid') || info.id || store.id),
+                courseId: pick('courseId', 'courseid'),
+                classId: pick('classId', 'classid'),
+                studentId: pick('studentId', 'userId'),
+            };
+        }
     };
     function mediaNodes() {
         if (resource && !resource.viewer?.$el) return [];
@@ -2167,11 +2192,11 @@
         return true;
     }
     if (!claimRuntime()) {
-        console.info('[Ulearn-Helper][trace] duplicate_runtime_skipped code=4.21.12');
+        console.info('[Ulearn-Helper][trace] duplicate_runtime_skipped code=4.21.13');
         return;
     }
     const RuntimeTrace = {
-        codeVersion: '4.21.12',
+        codeVersion: '4.21.13',
         instance: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
         events: [], limit: 200,
         record(event, data) {
@@ -6739,6 +6764,8 @@
         if (!crypto || !crypto.DES || !crypto.enc || !crypto.mode || !crypto.pad) throw new Error('平台记录编码尚未就绪');
         let captured = null;
         const original = jq.ajax, sentinel = new Error('完成记录已捕获'), lastSave = context.section.lastSaveRecordTime;
+        const sectionRecord = typeof context.section.record === 'function' ? context.section.record() : null;
+        const prevSectionStatus = sectionRecord && typeof sectionRecord.status === 'function' ? sectionRecord.status() : undefined;
         try {
             // 捕获平台自己生成的记录，同步恢复 AJAX；不复制鉴权信息。
             jq.ajax = function (options) {
@@ -6757,6 +6784,10 @@
         } finally {
             jq.ajax = original;
             context.section.lastSaveRecordTime = lastSave;
+            try {
+                if (sectionRecord && typeof sectionRecord.status === 'function' && prevSectionStatus !== undefined) sectionRecord.status(prevSectionStatus);
+                if (sectionRecord && sectionRecord.pageRecords && typeof sectionRecord.pageRecords.removeAll === 'function') sectionRecord.pageRecords.removeAll();
+            } catch (e) { }
         }
         if (!captured || typeof captured.data !== 'string') throw new Error('平台未生成视频记录');
         const key = crypto.enc.Utf8.parse('12345678'), options = { mode: crypto.mode.ECB, padding: crypto.pad.Pkcs7 };
