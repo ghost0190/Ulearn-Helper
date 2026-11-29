@@ -3,7 +3,7 @@
 // @name:zh-CN   Ulearn-Helper
 // @name:en      Ulearn-Helper
 // @namespace    http://tampermonkey.net/
-// @version      4.21.14
+// @version      4.21.15
 // @description  Ulearn-Helper：支持优学院与智慧职教的学习进度、课件连续播放、目录导航及 AI 练习辅助。
 // @homepageURL  https://github.com/ghost0190/Ulearn-Helper
 // @supportURL   https://github.com/ghost0190/Ulearn-Helper/issues
@@ -229,7 +229,7 @@
      * ------------------------------------------------------------------ */
     const state = { token: '', bearer: '', ssoToken: '', studentId: '', platform: PLATFORM, log: [], tokenFrom: '' };
     // 构建指纹：诊断输出里带上，更新没生效时一眼能看出来
-    state.buildTag = '4.21.14/aitoken+direct-start';
+    state.buildTag = '4.21.15/design-tree+zhan';
     const say = text => { try { env.say(text); } catch (e) { } };
     const trace = (kind, detail) => { state.log.push({ t: Date.now(), kind, detail }); if (state.log.length > 200) state.log.shift(); };
 
@@ -405,9 +405,15 @@
                 const r = await call(HOSTS.zyk + '/prod-api/teacher/courseList/myCourseList?pageNum=1&pageSize=600&flag=' + (flag || 1));
                 return (r.json && r.json.code === 200 && r.json.rows) || [];
             },
+            async designTree(courseInfoId) {
+                const r = await call(HOSTS.zyk + '/prod-api/teacher/courseContent/studyDesignList?courseInfoId=' + encodeURIComponent(courseInfoId));
+                if (Array.isArray(r.json)) return r.json;
+                return (r.json && r.json.code === 200 && Array.isArray(r.json.data)) ? r.json.data : [];
+            },
             async modules(courseInfoId) {
                 const r = await call(HOSTS.zyk + '/prod-api/teacher/courseContent/studyMoudleList?courseInfoId=' + encodeURIComponent(courseInfoId));
-                return (r.json && r.json.code === 200 && r.json.data) || [];
+                if (Array.isArray(r.json)) return r.json;
+                return (r.json && r.json.code === 200 && Array.isArray(r.json.data)) ? r.json.data : [];
             },
             async tasks(courseInfoId, parentId, level) {
                 const r = await call(HOSTS.zyk + '/prod-api/teacher/courseContent/studyList?level=' + (level || 1)
@@ -560,9 +566,18 @@
      *  资源库里连真正的课件都标成「子节点」，所以这两个值不能进映射表。 */
     const FILE_TYPE_MAP = {
         '文件夹': 'folder', 'folder': 'folder',
-        'mp4': 'media', 'm4a': 'media', 'mp3': 'media', '视频': 'media', '音频': 'media',
+        'mp4': 'media', 'webm': 'media', 'ogg': 'media', 'flv': 'media', 'asf': 'media',
+        'avi': 'media', 'wmv': 'media', 'mpg': 'media', 'rm': 'media', 'rmvb': 'media',
+        'mov': 'media', 'mts': 'media', 'f4v': 'media', 'm4v': 'media', 'm3u8': 'media',
+        'mp3': 'media', 'wav': 'media', 'm4a': 'media', '3gp': 'media', 'wma': 'media',
+        'aac': 'media', 'flac': 'media', 'ape': 'media', '视频': 'media', '音频': 'media', '音乐': 'media',
         'pptx': 'document', 'ppt': 'document', 'pdf': 'document', 'docx': 'document', 'doc': 'document',
-        'xlsx': 'document', 'xls': 'document', 'txt': 'document', '文档': 'document', '课件': 'document',
+        'rtf': 'document', 'wpt': 'document', 'dps': 'document', 'xlsx': 'document', 'xls': 'document',
+        'txt': 'document', 'swf': 'document', 'wps': 'document',
+        'png': 'document', 'jpeg': 'document', 'jpg': 'document', 'gif': 'document', 'bmp': 'document',
+        'tif': 'document', 'tiff': 'document', 'wmf': 'document', 'jfif': 'document',
+        '图片': 'document', '图文': 'document', '富文本': 'document', '文档': 'document', '课件': 'document',
+        '知识点讲解': 'document',
         '作业': 'exam', '测验': 'exam', '考试': 'exam', '练习': 'exam', 'exam': 'exam',
         '讨论': 'manual', 'discuss': 'manual',
     };
@@ -930,53 +945,82 @@
         if (declared !== 'unknown' && declared !== 'folder') return declared;
         if (/作业|测验|考试|练习/.test(String(raw.name || ''))) return 'exam';
         const url = String(raw.fileUrl || raw.fileGenUrl || '').split(/[?#]/, 1)[0];
-        if (/\.(mp4|m4a|mp3|flv|mov|avi|wmv|m3u8)$/i.test(url)) return 'media';
-        if (/\.(pptx?|pdf|docx?|xlsx?|txt)$/i.test(url)) return 'document';
+        if (/\.(mp4|webm|ogg|flv|asf|avi|wmv|mpg|rm|rmvb|mov|mts|f4v|m4v|m3u8|mp3|wav|m4a|3gp|wma|aac|flac|ape)$/i.test(url)) return 'media';
+        if (/\.(pptx?|pdf|docx?|rtf|wpt|dps|xlsx?|txt|swf|wps|png|jpe?g|gif|bmp|tiff?|wmf|jfif)$/i.test(url)) return 'document';
         return 'unknown';
+    }
+
+    function isExpandableZykNode(node, task) {
+        if (!node || node.last === true) return false;
+        const ft = String(node.fileType || '').trim();
+        if (/^(?:父节点|子节点|章节|文件夹|folder|chapter)$/i.test(ft)) {
+            return task.kind === 'unknown' || task.kind === 'folder';
+        }
+        return false;
+    }
+
+    function zhanExpandLevel(node) {
+        if (!node) return 0;
+        const ft = String(node.fileType || '').trim();
+        if (String(node.parentId) === '0' || ft === '父节点') return 1;
+        if (ft === '文件夹' || ft === 'folder') return 3;
+        if (ft === '子节点' || ft === '章节') return 2;
+        return 0;
     }
 
     /** 递归展开课程目录，返回扁平任务列表 [{id, name, fileType, parentId, level, ...}]
      *
-     *  level 参数查的是「要返回的项的层级」，不是父节点的层级：
-     *    parentId=0        & level=1 → 章节
-     *    parentId=<章节id>  & level=2 → 该章节下的学习单元
-     *  之前把 node.level 直接当子级 level 传下去，子查询恒为空，
-     *  结果所有节点都被判成文件夹（39 个节点 → 0 个可直提）。
-     *  现在文件夹完全以「子查询有没有返回内容」为准，不再猜。
+     *  资源库真实前端同时存在两条树路径：
+     *    1. expandModules() 调用 GET /prod-api/teacher/courseContent/studyDesignList 直接取整棵嵌套树；
+     *    2. zhan() 懒展开调用 studyList：章(parentId=0)用 level=1、子节点/章节用 level=2、文件夹用 level=3。
+     *  先试 studyDesignList，拿不到或节点尚未展开时再回退到 studyList（优先 level+1，level>=2 空返回时再试 zhan 语义）。
      */
     async function scanTree(target, options) {
         const o = options || {};
         const out = [];
         const seen = new Set();
         const maxDepth = o.maxDepth || MAX_LEVEL;
-        const walk = async (parentId, level) => {
-            if (level > maxDepth) return 0;
+        const pushNode = (node, parentId, level) => {
+            const id = String(node.id != null ? node.id : '');
+            if (!id || seen.has(id)) return null;
+            seen.add(id);
+            const rec = node.studentStudyRecord || null;
+            const task = {
+                id, name: String(node.name || ''), fileType: String(node.fileType || ''),
+                parentId: String(node.parentId != null ? node.parentId : parentId),
+                level: levelNum(node, level), queryLevel: level,
+                resourceId: node.resourceId != null ? String(node.resourceId) : '',
+                fileUrl: String(node.fileUrl || node.fileGenUrl || ''),
+                typeId: node.typeId != null ? String(node.typeId) : '',
+                examId: node.examId, last: node.last,
+                nrlx: node.nrlx != null ? String(node.nrlx) : '',
+                kind: state.platform === 'zyk' ? leafKind(node) : kindOf(node),
+                done: !!(rec && Number(rec.totalNum) > 0 && Number(rec.actualNum) >= Number(rec.totalNum)),
+                record: rec, raw: node, childCount: 0,
+            };
+            out.push(task);
+            return task;
+        };
+        const walk = async (parentId, level, depth) => {
+            const d = depth || level;
+            if (level > maxDepth || d > maxDepth) return 0;
             const kids = await scanOnce(Object.assign({}, target, { parentId, level }));
             const list = Array.isArray(kids) ? kids : [];
             let added = 0;
             for (const node of list) {
-                const id = String(node.id != null ? node.id : '');
-                if (!id || seen.has(id)) continue;
-                seen.add(id);
+                if (!node || node.id == null) continue;
+                const task = pushNode(node, parentId, level);
+                if (!task) continue;
                 added++;
-                const rec = node.studentStudyRecord || null;
-                const task = {
-                    id, name: String(node.name || ''), fileType: String(node.fileType || ''),
-                    parentId: String(node.parentId != null ? node.parentId : parentId),
-                    level: levelNum(node, level), queryLevel: level,
-                    resourceId: node.resourceId != null ? String(node.resourceId) : '',
-                    fileUrl: String(node.fileUrl || node.fileGenUrl || ''),
-                    typeId: node.typeId != null ? String(node.typeId) : '',
-                    examId: node.examId, last: node.last,
-                    nrlx: node.nrlx != null ? String(node.nrlx) : '',
-                    kind: state.platform === 'zyk' ? leafKind(node) : kindOf(node),
-                    done: !!(rec && Number(rec.totalNum) > 0 && Number(rec.actualNum) >= Number(rec.totalNum)),
-                    record: rec, raw: node, childCount: 0,
-                };
-                out.push(task);
-                // 子级用 level + 1 查；查到了才算文件夹
-                if (level < maxDepth) {
-                    const n = await walk(id, level + 1);
+                if (Array.isArray(node.children) && node.children.length) {
+                    const n = await walkDesign(node.children, task.id, d + 1);
+                    if (n > 0) { task.childCount = n; task.kind = 'folder'; }
+                } else if (level < maxDepth && d < maxDepth) {
+                    let n = await walk(task.id, level + 1, d + 1);
+                    if (!n && state.platform === 'zyk' && d >= 2 && isExpandableZykNode(node, task)) {
+                        const alt = zhanExpandLevel(node);
+                        if (alt && alt !== level + 1) n = await walk(task.id, alt, d + 1);
+                    }
                     if (n > 0) { task.childCount = n; task.kind = 'folder'; }
                 }
                 if (!task.childCount && (task.kind === 'unknown' || task.kind === 'folder')) {
@@ -985,7 +1029,43 @@
             }
             return added;
         };
-        await walk(o.rootParentId != null ? o.rootParentId : 0, o.rootLevel || 1);
+        const walkDesign = async (nodes, parentId, depth) => {
+            if (!Array.isArray(nodes) || depth > maxDepth) return 0;
+            let added = 0;
+            for (const node of nodes) {
+                if (!node || node.id == null) continue;
+                const task = pushNode(node, parentId, depth);
+                if (!task) continue;
+                added++;
+                const rawChildren = Array.isArray(node.children) ? node.children : [];
+                if (rawChildren.length) {
+                    const n = await walkDesign(rawChildren, task.id, depth + 1);
+                    if (n > 0) { task.childCount = n; task.kind = 'folder'; }
+                } else if (depth < maxDepth && state.platform === 'zyk' && isExpandableZykNode(node, task)) {
+                    const alt = zhanExpandLevel(node);
+                    let n = alt ? await walk(task.id, alt, depth + 1) : 0;
+                    if (!n && depth + 1 !== alt) n = await walk(task.id, depth + 1, depth + 1);
+                    if (n > 0) { task.childCount = n; task.kind = 'folder'; }
+                }
+                if (!task.childCount && (task.kind === 'unknown' || task.kind === 'folder')) {
+                    task.kind = leafKind(task);
+                }
+            }
+            return added;
+        };
+        if (state.platform === 'zyk' && o.rootParentId == null && (o.rootLevel == null || o.rootLevel === 1) && target.courseInfoId) {
+            try {
+                const design = await Adapters.zyk.designTree(target.courseInfoId);
+                if (Array.isArray(design) && design.length) {
+                    await walkDesign(design, 0, 1);
+                    if (out.some(t => t.kind === 'media' || t.kind === 'document')) return out;
+                    // 若 designTree 只给出一组未挂子的空容器，清零后走完整 studyList 回退
+                    out.length = 0;
+                    seen.clear();
+                }
+            } catch (e) { trace('designTree.error', String(e && e.message || e)); }
+        }
+        await walk(o.rootParentId != null ? o.rootParentId : 0, o.rootLevel || 1, 1);
         return out;
     }
 
@@ -1263,10 +1343,28 @@
             try {
                 this.say('读取课程目录…');
                 const tasks = await this.api.scanTree(ctx, {});
-                const targets = tasks.filter(t => t.kind === 'media' || t.kind === 'document');
+                let targets = tasks.filter(t => t.kind === 'media' || t.kind === 'document');
+                if (!targets.length && typeof Icve !== 'undefined' && Icve && typeof Icve.facade === 'function') {
+                    const fc = Icve.facade();
+                    const fromPage = (fc && Array.isArray(fc.rows) ? fc.rows : [])
+                        .filter(r => r && r.page && (r.page.type === 'media' || r.page.type === 'document'))
+                        .map(r => {
+                            const raw = r.page.raw || { id: r.page.id(), name: r.page.title };
+                            return {
+                                id: String(r.page.id()),
+                                name: String(r.page.title || raw.name || ''),
+                                kind: r.page.type === 'media' ? 'media' : 'document',
+                                parentId: String(raw.parentId != null ? raw.parentId : 0),
+                                done: !!r.page.complete,
+                                raw,
+                            };
+                        });
+                    if (fromPage.length) targets = fromPage;
+                }
                 this.state.total = targets.length;
                 this.sync();
                 if (!targets.length) {
+                    console.warn('[Ulearn-Helper][icve] 未识别任务诊断', tasks.slice(0, 12).map(t => ({ id: t.id, name: t.name, fileType: t.fileType, nrlx: t.nrlx, level: t.level, queryLevel: t.queryLevel, kind: t.kind, childCount: t.childCount })));
                     this.say('目录中没有已识别的视频或文档（共 ' + tasks.length + ' 个节点）。请从智慧职教「我的课程」打开对应班次，核对原生课件列表。');
                     this.toast('没有可直提的任务');
                     return;
@@ -2213,11 +2311,11 @@
         return true;
     }
     if (!claimRuntime()) {
-        console.info('[Ulearn-Helper][trace] duplicate_runtime_skipped code=4.21.14');
+        console.info('[Ulearn-Helper][trace] duplicate_runtime_skipped code=4.21.15');
         return;
     }
     const RuntimeTrace = {
-        codeVersion: '4.21.14',
+        codeVersion: '4.21.15',
         instance: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
         events: [], limit: 200,
         record(event, data) {
