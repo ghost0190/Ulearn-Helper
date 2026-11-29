@@ -3,7 +3,7 @@
 // @name:zh-CN   Ulearn-Helper · OmniCourse (OMC)
 // @name:en      Ulearn-Helper · OmniCourse (OMC)
 // @namespace    http://tampermonkey.net/
-// @version      5.0.2
+// @version      5.0.3
 // @description  OmniCourse (OMC)：支持优学院、智慧职教、超星学习通、知道智慧树、中国大学MOOC 的自动暂停原视频、协议直提/播放控制、AI 智能答题与现代工作台。
 // @homepageURL  https://github.com/ghost0190/Ulearn-Helper
 // @supportURL   https://github.com/ghost0190/Ulearn-Helper/issues
@@ -235,7 +235,7 @@
      * ------------------------------------------------------------------ */
     const state = { token: '', bearer: '', ssoToken: '', studentId: '', platform: PLATFORM, log: [], tokenFrom: '', authError: '' };
     // 构建指纹：诊断输出里带上，更新没生效时一眼能看出来
-    state.buildTag = '5.0.2/omc';
+    state.buildTag = '5.0.3/omc';
     const say = text => { try { env.say(text); } catch (e) { } };
     const trace = (kind, detail) => { state.log.push({ t: Date.now(), kind, detail }); if (state.log.length > 200) state.log.shift(); };
 
@@ -2932,7 +2932,7 @@ function createOmcPlatforms(env) {
         return;
     }
     const RuntimeTrace = {
-        codeVersion: '5.0.2',
+        codeVersion: '5.0.3',
         instance: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
         events: [], limit: 200,
         record(event, data) {
@@ -9147,37 +9147,62 @@ function Init() {
         .ul-panel.ul-collapsed .ul-panel-foot, .ul-panel.ul-collapsed .ul-panel-grip, .ul-panel.ul-study-mode .ul-panel-foot, .ul-panel.ul-study-mode .ul-panel-grip { display:none; }
         .ul-panel button:focus-visible, .ul-card button:focus-visible, .ul-card input:focus-visible { outline:2px solid var(--ul-accent); outline-offset:2px; }
         .ul-panel .ul-logo:focus-visible { outline-color:white; }
-        /* OmniCourse (OMC) 导航标签、实时日志与悬浮胶囊 */
+        /* OmniCourse (OMC) OCS 风格上下文感知面板、日志与极简最小化 */
         .omc-tabs { display:flex; gap:4px; padding:6px 10px; background:var(--ul-bg-soft); border-bottom:1px solid var(--ul-line); flex-shrink:0; }
         .omc-tab { flex:1; border:1px solid transparent; background:transparent; color:var(--ul-muted); border-radius:8px; padding:5px 6px; font:600 11.5px/1.3 inherit; cursor:pointer; transition:all .15s; }
+        .omc-tab[hidden] { display:none !important; }
         .omc-tab:hover { color:var(--ul-fg); background:var(--ul-bg); }
         .omc-tab.is-active { background:var(--ul-bg); color:var(--ul-accent); border-color:var(--ul-line-2); box-shadow:0 1px 3px rgba(15,23,42,.06); }
+        .omc-idle-card { display:none; padding:12px 14px; background:var(--ul-bg-soft); color:var(--ul-fg-2); font-size:12px; line-height:1.6; }
+        .omc-idle-title { font-weight:650; color:var(--ul-fg); margin-bottom:4px; display:flex; align-items:center; gap:6px; }
+        .omc-idle-dot { width:7px; height:7px; border-radius:50%; background:var(--ul-ok); box-shadow:0 0 0 3px var(--ul-ok-soft); }
+        .omc-idle-desc { color:var(--ul-muted); font-size:11.5px; margin-bottom:10px; }
+        .omc-idle-actions { display:flex; gap:6px; }
+        .omc-idle-actions .ul-btn { flex:1; padding:5px 8px; font-size:11.5px; }
         .omc-log-pane { display:none; padding:10px 12px; max-height:240px; overflow:auto; background:var(--ul-bg-soft); border-top:1px solid var(--ul-line); font-size:11.5px; }
         .omc-log-item { padding:4px 0; border-bottom:1px dashed var(--ul-line); display:flex; gap:6px; align-items:flex-start; }
         .omc-log-item:last-child { border-bottom:0; }
         .omc-log-time, .omc-log-t { color:var(--ul-muted); font-variant-numeric:tabular-nums; flex:none; }
         .omc-log-ok { color:var(--ul-ok); } .omc-log-warn { color:var(--ul-warn); } .omc-log-bad { color:var(--ul-bad); }
-        .ul-panel[data-omc-tab="study"] .ul-tools, .ul-panel[data-omc-tab="study"] .ul-status, .ul-panel[data-omc-tab="study"] .ul-body, .ul-panel[data-omc-tab="study"] .omc-log-pane { display:none !important; }
-        .ul-panel[data-omc-tab="study"] .ul-study-row { display:flex !important; }
-        .ul-panel[data-omc-tab="answer"] .ul-study-row, .ul-panel[data-omc-tab="answer"] .omc-log-pane { display:none !important; }
-        .ul-panel[data-omc-tab="answer"] .ul-tools, .ul-panel[data-omc-tab="answer"] .ul-status, .ul-panel[data-omc-tab="answer"] .ul-body { display:block !important; }
-        .ul-panel[data-omc-tab="answer"] .ul-tools { display:grid !important; }
-        .ul-panel[data-omc-tab="answer"] .ul-status { display:flex !important; }
-        .ul-panel[data-omc-tab="log"] .ul-tools, .ul-panel[data-omc-tab="log"] .ul-body, .ul-panel[data-omc-tab="log"] .ul-study-row, .ul-panel[data-omc-tab="log"] .ul-status { display:none !important; }
-        .ul-panel[data-omc-tab="log"] .omc-log-pane { display:block !important; }
-        .ul-panel.ul-collapsed .omc-tabs, .ul-panel.ul-collapsed .omc-log-pane { display:none !important; }
-        #omc_capsule {
-            position:fixed; right:18px; bottom:18px; z-index:2147483646;
-            display:flex; align-items:center; gap:7px; padding:6px 10px;
-            border-radius:999px; border:1px solid var(--ul-line-2);
-            background:rgba(255,255,255,.92); backdrop-filter:blur(10px); color:var(--ul-fg);
-            box-shadow:0 8px 24px rgba(18,38,72,.16); font:12px/1.3 system-ui,"Microsoft YaHei",sans-serif;
+        .ul-panel[data-omc-mode="idle"]:not(.ul-collapsed) { height:auto !important; min-height:0; }
+        .ul-panel[data-omc-mode="idle"]:not(.ul-collapsed) .omc-tabs,
+        .ul-panel[data-omc-mode="idle"]:not(.ul-collapsed) .ul-tools,
+        .ul-panel[data-omc-mode="idle"]:not(.ul-collapsed) .ul-status,
+        .ul-panel[data-omc-mode="idle"]:not(.ul-collapsed) .ul-body,
+        .ul-panel[data-omc-mode="idle"]:not(.ul-collapsed) .ul-study-row,
+        .ul-panel[data-omc-mode="idle"]:not(.ul-collapsed) .ul-panel-foot,
+        .ul-panel[data-omc-mode="idle"]:not(.ul-collapsed) .ul-panel-grip { display:none !important; }
+        .ul-panel[data-omc-mode="idle"]:not([data-omc-tab="log"]):not(.ul-collapsed) .omc-idle-card { display:block !important; }
+        .ul-panel[data-omc-tab="study"]:not(.ul-collapsed) .ul-tools,
+        .ul-panel[data-omc-tab="study"]:not(.ul-collapsed) .ul-status,
+        .ul-panel[data-omc-tab="study"]:not(.ul-collapsed) .ul-body,
+        .ul-panel[data-omc-tab="study"]:not(.ul-collapsed) .omc-log-pane,
+        .ul-panel[data-omc-tab="study"]:not(.ul-collapsed) .omc-idle-card { display:none !important; }
+        .ul-panel[data-omc-tab="study"]:not(.ul-collapsed) .ul-study-row { display:flex !important; }
+        .ul-panel[data-omc-tab="answer"]:not(.ul-collapsed) .ul-study-row,
+        .ul-panel[data-omc-tab="answer"]:not(.ul-collapsed) .omc-log-pane,
+        .ul-panel[data-omc-tab="answer"]:not(.ul-collapsed) .omc-idle-card { display:none !important; }
+        .ul-panel[data-omc-tab="answer"]:not(.ul-collapsed) .ul-tools { display:grid !important; }
+        .ul-panel[data-omc-tab="answer"]:not(.ul-collapsed) .ul-status { display:flex !important; }
+        .ul-panel[data-omc-tab="answer"]:not(.ul-collapsed) .ul-body { display:block !important; }
+        .ul-panel[data-omc-tab="log"]:not(.ul-collapsed) { height:auto !important; min-height:0; }
+        .ul-panel[data-omc-tab="log"]:not(.ul-collapsed) .ul-tools,
+        .ul-panel[data-omc-tab="log"]:not(.ul-collapsed) .ul-body,
+        .ul-panel[data-omc-tab="log"]:not(.ul-collapsed) .ul-study-row,
+        .ul-panel[data-omc-tab="log"]:not(.ul-collapsed) .ul-status,
+        .ul-panel[data-omc-tab="log"]:not(.ul-collapsed) .omc-idle-card,
+        .ul-panel[data-omc-tab="log"]:not(.ul-collapsed) .ul-panel-foot,
+        .ul-panel[data-omc-tab="log"]:not(.ul-collapsed) .ul-panel-grip { display:none !important; }
+        .ul-panel[data-omc-tab="log"]:not(.ul-collapsed) .omc-log-pane { display:block !important; }
+        /* 最小化规则置于末尾并覆盖所有子区，保证折叠为纯净圆球无残留元素 */
+        .ul-panel.ul-collapsed {
+            width: 44px !important; height: 44px !important; min-width: 0 !important; min-height: 0 !important;
+            border-radius: 50% !important; padding: 0 !important; overflow: hidden !important;
         }
-        @media (prefers-color-scheme: dark) { #omc_capsule { background:rgba(22,27,34,.92); } }
-        #omc_capsule .omc-cap-badge { background:var(--ul-accent); color:#fff; font-weight:700; font-size:10.5px; padding:2px 7px; border-radius:999px; }
-        #omc_capsule .omc-cap-state { max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ul-muted); font-size:11.5px; }
-        #omc_capsule button { border:1px solid var(--ul-line-2); background:var(--ul-bg-soft); color:var(--ul-fg-2); border-radius:999px; padding:3px 9px; font:500 11px/1.4 inherit; cursor:pointer; }
-        #omc_capsule button:hover { border-color:var(--ul-accent); color:var(--ul-accent); }
+        .ul-panel.ul-collapsed > *:not(.ul-head) { display: none !important; }
+        .ul-panel.ul-collapsed .ul-head { width: 100%; height: 100%; padding: 0; justify-content: center; cursor: pointer; }
+        .ul-panel.ul-collapsed .ul-head > *:not(.ul-logo) { display: none !important; }
+        .ul-panel.ul-collapsed .ul-logo { width: 30px; height: 30px; border-radius: 50%; font-size: 14px; margin: 0; cursor: pointer; }
         @media (prefers-reduced-motion:reduce) { .ul-panel *, .ul-card * { animation:none !important; transition:none !important; } }
         @media (max-width:480px) { .ul-rail { width:96px; padding:6px; } .ul-content { padding:10px; } .ul-card-s { display:none; } }
         .${td_center} { text-align: center !important; }
@@ -9231,6 +9256,14 @@ function Init() {
             </table>
             <div class="ul-empty" id="ul_empty"><b>还没有查询结果</b></div>
         </div>
+        <div class="omc-idle-card" id="omc_idle_card">
+            <div class="omc-idle-title"><span class="omc-idle-dot"></span><span id="omc_idle_platform">OMC 已就绪</span></div>
+            <div class="omc-idle-desc">当前页面暂无课件播放或做题区域；进入课程学习、章节视频或作业考试页后，对应功能会自动显示。</div>
+            <div class="omc-idle-actions">
+                <button type="button" class="ul-btn" id="omc_idle_log">运行日志</button>
+                <button type="button" class="ul-btn" data-ul-open="settings">打开设置</button>
+            </div>
+        </div>
         <div class="omc-log-pane" id="omc_log_list"><div class="ul-muted">暂无运行日志</div></div>
         `;
         const foot = document.createElement('div'); foot.className = 'ul-panel-foot'; foot.textContent = '点击文字复制全文 · 拖动右下角调整大小'; div.appendChild(foot);
@@ -9247,15 +9280,15 @@ function Init() {
         // 悬浮窗仅允许从标题栏拖动，并使用 4px 移动阈值区分点击。
         let head = null;
         try { head = div.querySelector(".ul-head"); } catch (e) { }
-        let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+        let dragging = false, moved = false, sx = 0, sy = 0, ox = 0, oy = 0;
         let onDown = function (e) {
             try {
                 if (e.button != 0) return;
                 let t = e.target;
-                if (t && t.closest && t.closest("button, .ul-min, .ul-gear, .ul-logo")) return;   // 点按钮/收起键/齿轮/logo 不算拖动
+                if (!div.classList.contains("ul-collapsed") && t && t.closest && t.closest("button, .ul-min, .ul-gear, .ul-logo")) return;   // 展开态点按钮不拖动；折叠圆球允许拖动
                 let r = div.getBoundingClientRect();
                 set.left = r.left; set.top = r.top;
-                dragging = true;
+                dragging = true; moved = false;
                 sx = e.clientX; sy = e.clientY;
                 ox = e.clientX - r.left; oy = e.clientY - r.top;
                 div.style.transition = "none";
@@ -9265,7 +9298,8 @@ function Init() {
             if (!dragging) return;
             try {
                 if (Math.abs(e.clientX - sx) < 4 && Math.abs(e.clientY - sy) < 4) return;  // 阈值内视为点击
-                let w = div.offsetWidth || 420, h = div.offsetHeight || 120;
+                moved = true;
+                let w = div.offsetWidth || (div.classList.contains("ul-collapsed") ? 44 : 420);
                 let x = Math.min(Math.max(0, e.clientX - ox), Math.max(0, innerWidth - w - 4));
                 let y = Math.min(Math.max(0, e.clientY - oy), Math.max(0, innerHeight - 40));
                 div.style.left = x + "px";
@@ -9306,11 +9340,19 @@ function Init() {
             document.removeEventListener('mouseup', onUp);
         };
         try {
-            if (head) head.addEventListener("dblclick", function () { div.classList.toggle("ul-collapsed"); });
+            if (ConfigStore.get().ui && ConfigStore.get().ui.collapsed) div.classList.add("ul-collapsed");
+        } catch (e) { }
+        try {
+            const setCollapsed = on => {
+                div.classList.toggle("ul-collapsed", !!on);
+                try { ConfigStore.patch("ui.collapsed", !!on); } catch (e) { }
+                if (!on) fitPanel();
+            };
+            if (head) head.addEventListener("dblclick", function () { setCollapsed(!div.classList.contains("ul-collapsed")); });
             let mn = div.querySelector(".ul-min");
             if (mn) mn.addEventListener("click", function (e) {
                 e.stopPropagation();
-                div.classList.toggle("ul-collapsed");
+                setCollapsed(!div.classList.contains("ul-collapsed"));
             });
             // 右上角齿轮 = 打开设置
             let gear = div.querySelector(".ul-gear");
@@ -9323,52 +9365,32 @@ function Init() {
             if (lg) lg.addEventListener("click", function (e) {
                 if (!div.classList.contains("ul-collapsed")) return;
                 e.stopPropagation();
+                if (moved) { moved = false; return; }
                 div.classList.remove("ul-collapsed");
+                try { ConfigStore.patch("ui.collapsed", false); } catch (err) { }
+                fitPanel();
             });
             div.querySelectorAll('[data-omc-switch]').forEach(btn => {
                 btn.addEventListener('click', function (e) {
                     e.stopPropagation();
                     const tab = btn.getAttribute('data-omc-switch');
+                    if (tab === 'log' && div.getAttribute('data-omc-tab') === 'log') {
+                        div._omcUserTab = null;
+                        _ulSyncPanelMode();
+                        return;
+                    }
                     div._omcUserTab = tab;
                     div.setAttribute('data-omc-tab', tab);
                     div.querySelectorAll('[data-omc-switch]').forEach(b => b.classList.toggle('is-active', b === btn));
                     if (tab === 'log' && typeof OmcLog !== 'undefined') OmcLog.render();
                 });
             });
-        } catch (e) { }
-        try {
-            if (window.top === window.self && !document.getElementById('omc_capsule')) {
-                const cap = document.createElement('div');
-                cap.id = 'omc_capsule';
-                const pName = (typeof OmcPlatforms !== 'undefined' && OmcPlatforms && OmcPlatforms.meta())
-                    ? OmcPlatforms.meta().name
-                    : (typeof IS_ICVE !== 'undefined' && IS_ICVE ? '智慧职教' : '优学院');
-                cap.innerHTML = `<span class="omc-cap-badge">OMC</span><strong>${pName}</strong><span class="omc-cap-state" id="omc_cap_state">就绪</span><button type="button" id="omc_cap_pause" title="静音并暂停原视频">⏸ 原视频</button><button type="button" id="omc_cap_dash">工作台</button><button type="button" id="omc_cap_toggle">展开/收起</button>`;
-                document.body.appendChild(cap);
-                cap.querySelector('#omc_cap_pause')?.addEventListener('click', () => {
-                    if (typeof OmcMediaGuard !== 'undefined') OmcMediaGuard.pauseAll();
-                    if (typeof OmcLog !== 'undefined') OmcLog.add('info', '通过悬浮胶囊暂停原视频');
-                    _ulStudyState('已暂停原视频');
-                });
-                cap.querySelector('#omc_cap_dash')?.addEventListener('click', () => {
-                    if (typeof StudyDashboard !== 'undefined') StudyDashboard.open(true);
-                });
-                cap.querySelector('#omc_cap_toggle')?.addEventListener('click', () => {
-                    if (typeof StudyDashboard !== 'undefined' && StudyDashboard.root && !StudyDashboard.root.hidden) {
-                        StudyDashboard.open(false);
-                        if (!document.querySelector('.ul-panel')) Init();
-                        const p = document.querySelector('.ul-panel');
-                        if (p) { p.style.display = ''; p.classList.remove('ul-collapsed'); }
-                        return;
-                    }
-                    if (!document.querySelector('.ul-panel')) Init();
-                    const p = document.querySelector('.ul-panel');
-                    if (p) {
-                        p.style.display = '';
-                        p.classList.toggle('ul-collapsed');
-                    }
-                });
-            }
+            const idleLogBtn = div.querySelector('#omc_idle_log');
+            if (idleLogBtn) idleLogBtn.addEventListener('click', function () {
+                const isLog = div.getAttribute('data-omc-tab') === 'log';
+                if (isLog) { div._omcUserTab = null; _ulSyncPanelMode(); }
+                else { div._omcUserTab = 'log'; div.setAttribute('data-omc-tab', 'log'); if (typeof OmcLog !== 'undefined') OmcLog.render(); }
+            });
         } catch (e) { }
         // 空状态提示：表格里有数据就隐藏
         try {
@@ -9431,26 +9453,43 @@ function _ulIsStudyPage(uu) {
     try { const parsed=new URL(u,location.href);route=parsed.pathname+parsed.hash.split('?')[0]; } catch(e){}
     return /\/learnCourse\//i.test(route) && !_isExamLikePage(u);
 }
+function _ulHasPageQuestions() {
+    try {
+        const list = document.querySelectorAll('.question-area, .questions, .question-item, .question-element-node, .TiMu, .examPaper_subject, .m-choiceQuestion, .u-questionItem');
+        for (const el of list) {
+            if (!el.closest('.ul-panel, .ul-ovl, #ul-dashboard')) return true;
+        }
+    } catch (e) { }
+    return false;
+}
 function _ulSyncPanelMode() {
     const panel = document.querySelector('.ul-panel');
     if (!panel) return;
     const study = _ulIsStudyPage();
+    const hasQ = !study && _ulHasPageQuestions();
+    const exam = !study && (_isExamLikePage() || hasQ);
+    const mode = study ? 'study' : (exam ? 'answer' : 'idle');
+    panel.setAttribute('data-omc-mode', mode);
     panel.classList.toggle('ul-study-mode', study);
     panel.classList.toggle('ul-exam-mode', _isExamLikePage());
     const row = panel.querySelector('#ul_study_row');
-    if (row) row.hidden = !study;
-    const activeTab = panel._omcUserTab || (study ? 'study' : 'answer');
+    if (row) row.hidden = mode !== 'study';
+    const tabStudy = panel.querySelector('[data-omc-switch="study"]');
+    const tabAnswer = panel.querySelector('[data-omc-switch="answer"]');
+    if (tabStudy) tabStudy.hidden = mode !== 'study';
+    if (tabAnswer) tabAnswer.hidden = mode !== 'answer';
+    const userTab = panel._omcUserTab;
+    const allowedUserTab = userTab === 'log' || (userTab === 'study' && mode === 'study') || (userTab === 'answer' && mode === 'answer');
+    const activeTab = allowedUserTab ? userTab : mode;
     panel.setAttribute('data-omc-tab', activeTab);
     panel.querySelectorAll('[data-omc-switch]').forEach(b => b.classList.toggle('is-active', b.getAttribute('data-omc-switch') === activeTab));
+    const pName = (typeof OmcPlatforms !== 'undefined' && OmcPlatforms && OmcPlatforms.meta())
+        ? OmcPlatforms.meta().name
+        : (typeof IS_ICVE !== 'undefined' && IS_ICVE ? '智慧职教' : '优学院');
     const badge = panel.querySelector('#omc_platform_badge');
-    if (badge) {
-        badge.textContent = (typeof OmcPlatforms !== 'undefined' && OmcPlatforms && OmcPlatforms.meta())
-            ? OmcPlatforms.meta().name
-            : (typeof IS_ICVE !== 'undefined' && IS_ICVE ? '智慧职教' : '优学院');
-    }
-    const capState = document.getElementById('omc_cap_state');
-    const st = document.getElementById('ul_study_state') || document.getElementById('server_status');
-    if (capState && st) capState.textContent = String(st.textContent || '').trim() || '就绪';
+    if (badge) badge.textContent = pName;
+    const idleTitle = panel.querySelector('#omc_idle_platform');
+    if (idleTitle) idleTitle.textContent = pName + ' 已挂载';
 }
 function _isExamLikePage(uu, hh) {
     if (typeof Icve !== 'undefined' && Icve) return Icve.assessment(uu);
