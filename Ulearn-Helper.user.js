@@ -3,7 +3,7 @@
 // @name:zh-CN   Ulearn-Helper · OmniCourse (OMC)
 // @name:en      Ulearn-Helper · OmniCourse (OMC)
 // @namespace    http://tampermonkey.net/
-// @version      5.0.1
+// @version      5.0.2
 // @description  OmniCourse (OMC)：支持优学院、智慧职教、超星学习通、知道智慧树、中国大学MOOC 的自动暂停原视频、协议直提/播放控制、AI 智能答题与现代工作台。
 // @homepageURL  https://github.com/ghost0190/Ulearn-Helper
 // @supportURL   https://github.com/ghost0190/Ulearn-Helper/issues
@@ -235,7 +235,7 @@
      * ------------------------------------------------------------------ */
     const state = { token: '', bearer: '', ssoToken: '', studentId: '', platform: PLATFORM, log: [], tokenFrom: '', authError: '' };
     // 构建指纹：诊断输出里带上，更新没生效时一眼能看出来
-    state.buildTag = '5.0.1/omc';
+    state.buildTag = '5.0.2/omc';
     const say = text => { try { env.say(text); } catch (e) { } };
     const trace = (kind, detail) => { state.log.push({ t: Date.now(), kind, detail }); if (state.log.length > 200) state.log.shift(); };
 
@@ -2932,7 +2932,7 @@ function createOmcPlatforms(env) {
         return;
     }
     const RuntimeTrace = {
-        codeVersion: '5.0.1',
+        codeVersion: '5.0.2',
         instance: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
         events: [], limit: 200,
         record(event, data) {
@@ -4816,6 +4816,7 @@ function createOmcPlatforms(env) {
             this.root.addEventListener('click',e=>{const button=e.target.closest('button[data-ud]');if(!button || !this.root.contains(button) || button.disabled)return;
                 const action=button.dataset.ud,snapshot=this.state();
                 if(action==='original')this.open(false);
+                else if(action==='panel'){this.open(false);if(!document.querySelector('.ul-panel'))Init();const p=document.querySelector('.ul-panel');if(p){p.style.display='';p.classList.remove('ul-collapsed');}}
                 else if(action==='settings')openSettings();
                 else if(action==='pauseVideo'){if(typeof OmcMediaGuard!=='undefined'){OmcMediaGuard.pauseAll();if(typeof OmcLog!=='undefined')OmcLog.add('info','已静音并暂停页面原视频');}}
                 else if(action==='start') {
@@ -4852,7 +4853,7 @@ function createOmcPlatforms(env) {
             const currentPath=current?[current.chapterTitle,current.sectionTitle].filter(Boolean).join(' / '):'';
             const cardTitle=s.direct?(s.direct.taskName||(current?current.title:'正在直提…')):current?current.title:s.total?'尚未选择具体页面':'等待课程目录加载';
             const cardSub=s.direct?(currentPath||'直接提交完成状态'):current?currentPath:'可直接查看目录进度，无需逐页进入';
-            this.root.innerHTML=`<div class="ud-shell"><header class="ud-top"><div><div class="ud-brand">OmniCourse <span class="ud-badge">OMC</span></div><div class="ud-muted">多平台学习工作台 · v${esc(GM_info.script.version)}</div></div><div class="ud-actions"><button data-ud="pauseVideo" data-focus="pauseVideo" title="静音并暂停后台正在播放的原视频">⏸ 原视频</button><button data-ud="settings" data-focus="settings">设置</button><button data-ud="original" data-focus="original">返回原课件</button></div></header>
+            this.root.innerHTML=`<div class="ud-shell"><header class="ud-top"><div><div class="ud-brand">OmniCourse <span class="ud-badge">OMC</span></div><div class="ud-muted">多平台学习工作台 · v${esc(GM_info.script.version)}</div></div><div class="ud-actions"><button data-ud="pauseVideo" data-focus="pauseVideo" title="静音并暂停后台正在播放的原视频">⏸ 原视频</button><button data-ud="panel" data-focus="panel" title="关闭全屏工作台并显示悬浮窗">悬浮窗</button><button data-ud="settings" data-focus="settings">设置</button><button data-ud="original" data-focus="original">返回原课件</button></div></header>
             <h1>${esc(s.title)}</h1><div class="ud-grid"><section class="ud-card"><h2>平台确认的页面进度</h2><div class="ud-percent">${s.partial?'—':s.percent}<span class="ud-muted"> %</span></div><progress max="${Math.max(1,s.total)}" value="${s.completed}" aria-label="已完成页面比例"></progress><div class="ud-stats"><div><b>${s.completed}</b>已完成</div><div><b>${s.total-s.completed-s.unknown}</b>未完成</div><div><b>${s.unknown}</b>未读取</div><div><b>${s.total}</b>可学习页面</div></div><p class="ud-muted">依据已加载目录和平台记录。${s.partial?'课程目录仍在加载，进度暂不完整。':s.unknown?'未读取记录不会计为已完成。':'隐藏及受限页面不计入上述总数。'}</p></section>
             <section class="ud-card"><h2>${complete?'学习项目已完成':s.running?'正在运行':'当前任务'}</h2><div class="ud-current">${esc(cardTitle)}</div><div class="ud-muted">${esc(cardSub)}</div>${s.direct?`<progress max="100" value="${s.direct.percent}" aria-label="直接提交进度"></progress><div class="ud-muted">直接提交进度 ${s.direct.done} / ${s.direct.total}（${s.direct.percent}%）· 无需逐秒播放</div>`:current && s.position!==null?`<progress max="100" value="${s.position}" aria-label="当前视频播放位置"></progress><div class="ud-muted">当前视频播放位置 ${s.position}% · 完成仍以平台记录为准</div>`:''}<div class="ud-status" role="status">${esc(complete?'所有已加载的可学习页面均已完成。':s.message)}</div><div class="ud-actions ud-footer"><button class="ud-primary" data-ud="${s.running?'pause':'start'}" data-focus="run" ${!s.total||complete?'disabled':''}>${s.running?'暂停运行':'开始运行'}</button>${typeof IS_ICVE!=='undefined' && IS_ICVE ? `<button type="button" data-ud="direct" data-focus="direct" ${!s.total||complete||s.running?'disabled':''}>直接提交完成状态</button>` : ''}<button data-ud="retry" data-focus="retry">重试读取进度</button></div></section></div>
             <section class="ud-card"><h2>页面目录</h2><div class="ud-actions">${[['all','全部'],['running','运行中'],['pending','未完成'],['completed','已完成']].map(([id,name])=>`<button data-ud="filter" data-filter="${id}" data-focus="${id}" aria-pressed="${this.filter===id}" class="${this.filter===id?'ud-selected':''}">${name}</button>`).join('')}</div><div class="ud-pages">${filtered.length?filtered.slice(0,this.limit).map(r=>`<article class="ud-row"><div><div class="ud-row-title">${esc(r.title)}</div><div class="ud-muted">${esc([r.chapterTitle,r.sectionTitle].filter(Boolean).join(' / '))}</div></div><span class="ud-badge ${r.complete?'ud-done':(r.directActive||r.active)&&s.running?'ud-running':''}">${r.complete?'已完成':!r.known?'未读取':(r.directActive||r.active)&&s.running?'运行中':'未完成'}</span><button data-ud="view" data-row="${r.index}" data-focus="row-${r.index}">查看课件</button></article>`).join(''):'<div class="ud-empty">'+(s.total?'此分类暂无页面':'课程目录加载中。')+'</div>'}</div>${filtered.length>this.limit?'<button data-ud="more" data-focus="more">显示更多页面</button>':''}</section></div>`;
@@ -9154,7 +9155,7 @@ function Init() {
         .omc-log-pane { display:none; padding:10px 12px; max-height:240px; overflow:auto; background:var(--ul-bg-soft); border-top:1px solid var(--ul-line); font-size:11.5px; }
         .omc-log-item { padding:4px 0; border-bottom:1px dashed var(--ul-line); display:flex; gap:6px; align-items:flex-start; }
         .omc-log-item:last-child { border-bottom:0; }
-        .omc-log-time { color:var(--ul-muted); font-variant-numeric:tabular-nums; flex:none; }
+        .omc-log-time, .omc-log-t { color:var(--ul-muted); font-variant-numeric:tabular-nums; flex:none; }
         .omc-log-ok { color:var(--ul-ok); } .omc-log-warn { color:var(--ul-warn); } .omc-log-bad { color:var(--ul-bad); }
         .ul-panel[data-omc-tab="study"] .ul-tools, .ul-panel[data-omc-tab="study"] .ul-status, .ul-panel[data-omc-tab="study"] .ul-body, .ul-panel[data-omc-tab="study"] .omc-log-pane { display:none !important; }
         .ul-panel[data-omc-tab="study"] .ul-study-row { display:flex !important; }
@@ -9353,8 +9354,19 @@ function Init() {
                     if (typeof StudyDashboard !== 'undefined') StudyDashboard.open(true);
                 });
                 cap.querySelector('#omc_cap_toggle')?.addEventListener('click', () => {
+                    if (typeof StudyDashboard !== 'undefined' && StudyDashboard.root && !StudyDashboard.root.hidden) {
+                        StudyDashboard.open(false);
+                        if (!document.querySelector('.ul-panel')) Init();
+                        const p = document.querySelector('.ul-panel');
+                        if (p) { p.style.display = ''; p.classList.remove('ul-collapsed'); }
+                        return;
+                    }
+                    if (!document.querySelector('.ul-panel')) Init();
                     const p = document.querySelector('.ul-panel');
-                    if (p) p.classList.toggle('ul-collapsed');
+                    if (p) {
+                        p.style.display = '';
+                        p.classList.toggle('ul-collapsed');
+                    }
                 });
             }
         } catch (e) { }
