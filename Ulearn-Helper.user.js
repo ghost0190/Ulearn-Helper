@@ -3,7 +3,7 @@
 // @name:zh-CN   Ulearn-Helper
 // @name:en      Ulearn-Helper
 // @namespace    http://tampermonkey.net/
-// @version      4.21.13
+// @version      4.21.14
 // @description  Ulearn-Helper：支持优学院与智慧职教的学习进度、课件连续播放、目录导航及 AI 练习辅助。
 // @homepageURL  https://github.com/ghost0190/Ulearn-Helper
 // @supportURL   https://github.com/ghost0190/Ulearn-Helper/issues
@@ -229,12 +229,12 @@
      * ------------------------------------------------------------------ */
     const state = { token: '', bearer: '', ssoToken: '', studentId: '', platform: PLATFORM, log: [], tokenFrom: '' };
     // 构建指纹：诊断输出里带上，更新没生效时一眼能看出来
-    state.buildTag = '4.21.13/facade-ctx+section-cleanup';
+    state.buildTag = '4.21.14/aitoken+direct-start';
     const say = text => { try { env.say(text); } catch (e) { } };
     const trace = (kind, detail) => { state.log.push({ t: Date.now(), kind, detail }); if (state.log.length > 200) state.log.shift(); };
 
     /** 已知的登录态存放处（三家子站写法不同，全部枚举一遍，宁多勿漏） */
-    const TOKEN_KEYS = ['access_token', 'accessToken', 'token', 'Authorization', 'authorization',
+    const TOKEN_KEYS = ['AiToken', 'access_token', 'accessToken', 'Token', 'token', 'Authorization', 'authorization',
         'user_token', 'icve_token', 'Admin-Token', 'X-Token', 'satoken', 'jwt'];
 
     function readStoredToken() {
@@ -1131,7 +1131,12 @@
                 return Number.isFinite(v) && v >= 0 ? v : 800;
             } catch (e) { return 800; }
         },
-        say(text) { this.state.message = String(text); _ulIcveState(text); this.sync(); },
+        say(text) {
+            this.state.message = String(text);
+            _ulIcveState(text);
+            if (typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof StudyDashboard !== 'undefined') StudyDashboard.message = String(text);
+            this.sync();
+        },
         sync() {
             const el = document.getElementById('ul_icve_state');
             if (el) el.textContent = this.state.message || '未开始';
@@ -1147,10 +1152,18 @@
             if (paperBtn) paperBtn.disabled = this.state.running;
             const scanBtn = document.getElementById('ul_icve_scan');
             if (scanBtn) scanBtn.disabled = this.state.running;
+            const direct = document.getElementById('ul_icve_direct');
+            if (direct) { direct.disabled = this.state.running; direct.textContent = this.state.running ? '直提中…' : '直接提交'; }
+            const studyState = document.getElementById('ul_study_state');
+            if (studyState && typeof IS_ICVE !== 'undefined' && IS_ICVE && (this.state.running || this.state.message)) studyState.textContent = this.state.message;
             const one = document.getElementById('ul_icve_onekey');
             if (one) { one.disabled = this.state.running; one.textContent = this.state.running ? '直提中…' : '一键直提'; }
             const stop = document.getElementById('ul_icve_stop');
             if (stop) stop.hidden = !this.state.running;
+            if (typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof StudyDashboard !== 'undefined' && StudyDashboard.root && !StudyDashboard.root.hidden) {
+                StudyDashboard.signature = '';
+                StudyDashboard.sync();
+            }
         },
 
         /** 从当前页面 URL 与目录对象里推断课程参数（三家平台字段各不相同） */
@@ -1304,7 +1317,11 @@
             } finally {
                 this.busy = false;
                 this.state.running = false;
+                const finalMsg = this.state.message;
+                try { if (typeof Icve !== 'undefined' && Icve && typeof Icve.loadDirectory === 'function') Icve.loadDirectory(true); } catch (e) { }
+                if (finalMsg && typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof StudyDashboard !== 'undefined') StudyDashboard.message = finalMsg;
                 this.sync();
+                setTimeout(() => { try { if (typeof Icve !== 'undefined' && Icve) Icve.sync(true); if (finalMsg && typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof StudyDashboard !== 'undefined') { StudyDashboard.message = finalMsg; StudyDashboard.signature = ''; StudyDashboard.sync(); } } catch (e) { } }, 120);
             }
         },
 
@@ -1463,7 +1480,11 @@
             } finally {
                 this.busy = false;
                 this.state.running = false;
+                const finalMsg = this.state.message;
+                try { if (typeof Icve !== 'undefined' && Icve && typeof Icve.loadDirectory === 'function') Icve.loadDirectory(true); } catch (e) { }
+                if (finalMsg && typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof StudyDashboard !== 'undefined') StudyDashboard.message = finalMsg;
                 this.sync();
+                setTimeout(() => { try { if (typeof Icve !== 'undefined' && Icve) Icve.sync(true); if (finalMsg && typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof StudyDashboard !== 'undefined') { StudyDashboard.message = finalMsg; StudyDashboard.signature = ''; StudyDashboard.sync(); } } catch (e) { } }, 120);
             }
         },
     };
@@ -2192,11 +2213,11 @@
         return true;
     }
     if (!claimRuntime()) {
-        console.info('[Ulearn-Helper][trace] duplicate_runtime_skipped code=4.21.13');
+        console.info('[Ulearn-Helper][trace] duplicate_runtime_skipped code=4.21.14');
         return;
     }
     const RuntimeTrace = {
-        codeVersion: '4.21.13',
+        codeVersion: '4.21.14',
         instance: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
         events: [], limit: 200,
         record(event, data) {
@@ -3836,7 +3857,8 @@
             const partial=!catalog || !!catalog.partial || Array.isArray(chapters) && chapters.some(c=>!this.read(c,'isHide',false) && !this.read(c,'canStudy',false) && !this.read(c,'sections',[]).length);
             let position=typeof Icve !== 'undefined' && Icve ? Icve.position() : null;
             try { const video=typeof Icve !== 'undefined' && Icve ? null : _ulVideoProgress(_ulVideoNodes(),0); if(video && Number(video.d)>0)position=Math.min(100,Math.max(0,Math.round(Number(video.c||0)/Number(video.d)*100))); } catch(e) { }
-            return {vm,catalog,rows,completed,unknown,partial,current,position,total:rows.length,percent:rows.length?Math.round(completed/rows.length*100):0,running:!!youxueyuan.timer,title:String(this.read(vm && vm.course,'name','课程学习进度')),message:this.message};
+            const icveDirectRunning = typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof IcveDirect !== 'undefined' && IcveDirect.state.running;
+            return {vm,catalog,rows,completed,unknown,partial,current,position,total:rows.length,percent:rows.length?Math.round(completed/rows.length*100):0,running:!!youxueyuan.timer || icveDirectRunning,title:String(this.read(vm && vm.course,'name','课程学习进度')),message:this.message};
         },
         load(snapshot) {
             if (typeof Icve !== 'undefined' && Icve) { Icve.loadDirectory(); return; }
@@ -3895,7 +3917,8 @@
                     }
                     youxueyuan.start(false);
                 }
-                else if(action==='pause')youxueyuan.stop();
+                else if(action==='pause'){if(typeof IcveDirect!=='undefined' && IcveDirect.state.running)IcveDirect.stop();youxueyuan.stop();}
+                else if(action==='direct'){if(!document.querySelector('.ul-panel'))Init();if(typeof IcveDirect!=='undefined')IcveDirect.run();}
                 else if(action==='retry'){if(typeof Icve !== 'undefined' && Icve)Icve.loadDirectory(true);if(_ulCatalogState){_ulCatalogState.failures.forEach((n,s)=>_ulCatalogState.failures.set(s,0));_ulCatalogState.retryAt.clear();}}
                 else if(action==='more')this.limit+=80;
                 else if(action==='filter'){this.filter=button.dataset.filter;this.limit=80;}
@@ -3919,7 +3942,7 @@
             const oldFocus=document.activeElement && this.root.contains(document.activeElement) ? document.activeElement.getAttribute('data-focus') : null;
             this.root.innerHTML=`<div class="ud-shell"><header class="ud-top"><div><div class="ud-brand">Ulearn-Helper</div><div class="ud-muted">学习工作台 · v${esc(GM_info.script.version)}</div></div><div class="ud-actions"><button data-ud="settings" data-focus="settings">设置</button><button data-ud="original" data-focus="original">返回原课件</button></div></header>
             <h1>${esc(s.title)}</h1><div class="ud-grid"><section class="ud-card"><h2>平台确认的页面进度</h2><div class="ud-percent">${s.partial?'—':s.percent}<span class="ud-muted"> %</span></div><progress max="${Math.max(1,s.total)}" value="${s.completed}" aria-label="已完成页面比例"></progress><div class="ud-stats"><div><b>${s.completed}</b>已完成</div><div><b>${s.total-s.completed-s.unknown}</b>未完成</div><div><b>${s.unknown}</b>未读取</div><div><b>${s.total}</b>可学习页面</div></div><p class="ud-muted">依据已加载目录和平台记录。${s.partial?'课程目录仍在加载，进度暂不完整。':s.unknown?'未读取记录不会计为已完成。':'隐藏及受限页面不计入上述总数。'}</p></section>
-            <section class="ud-card"><h2>${complete?'学习项目已完成':s.running?'正在运行':'当前任务'}</h2><div class="ud-current">${esc(current?current.title:s.total?'尚未选择具体页面':'等待课程目录加载')}</div><div class="ud-muted">${esc(current?[current.chapterTitle,current.sectionTitle].filter(Boolean).join(' / '):'可直接查看目录进度，无需逐页进入')}</div>${current && s.position!==null?`<progress max="100" value="${s.position}" aria-label="当前视频播放位置"></progress><div class="ud-muted">当前视频播放位置 ${s.position}% · 完成仍以平台记录为准</div>`:''}<div class="ud-status" role="status">${esc(complete?'所有已加载的可学习页面均已完成。':s.message)}</div><div class="ud-actions ud-footer"><button class="ud-primary" data-ud="${s.running?'pause':'start'}" data-focus="run" ${!s.total||complete?'disabled':''}>${s.running?'暂停运行':'开始运行'}</button><button data-ud="retry" data-focus="retry">重试读取进度</button></div></section></div>
+            <section class="ud-card"><h2>${complete?'学习项目已完成':s.running?'正在运行':'当前任务'}</h2><div class="ud-current">${esc(current?current.title:s.total?'尚未选择具体页面':'等待课程目录加载')}</div><div class="ud-muted">${esc(current?[current.chapterTitle,current.sectionTitle].filter(Boolean).join(' / '):'可直接查看目录进度，无需逐页进入')}</div>${current && s.position!==null?`<progress max="100" value="${s.position}" aria-label="当前视频播放位置"></progress><div class="ud-muted">当前视频播放位置 ${s.position}% · 完成仍以平台记录为准</div>`:''}<div class="ud-status" role="status">${esc(complete?'所有已加载的可学习页面均已完成。':s.message)}</div><div class="ud-actions ud-footer"><button class="ud-primary" data-ud="${s.running?'pause':'start'}" data-focus="run" ${!s.total||complete?'disabled':''}>${s.running?'暂停运行':'开始运行'}</button>${typeof IS_ICVE!=='undefined' && IS_ICVE ? `<button type="button" data-ud="direct" data-focus="direct" ${!s.total||complete||s.running?'disabled':''}>直接提交完成状态</button>` : ''}<button data-ud="retry" data-focus="retry">重试读取进度</button></div></section></div>
             <section class="ud-card"><h2>页面目录</h2><div class="ud-actions">${[['all','全部'],['running','运行中'],['pending','未完成'],['completed','已完成']].map(([id,name])=>`<button data-ud="filter" data-filter="${id}" data-focus="${id}" aria-pressed="${this.filter===id}" class="${this.filter===id?'ud-selected':''}">${name}</button>`).join('')}</div><div class="ud-pages">${filtered.length?filtered.slice(0,this.limit).map(r=>`<article class="ud-row"><div><div class="ud-row-title">${esc(r.title)}</div><div class="ud-muted">${esc([r.chapterTitle,r.sectionTitle].filter(Boolean).join(' / '))}</div></div><span class="ud-badge ${r.complete?'ud-done':r.active&&s.running?'ud-running':''}">${r.complete?'已完成':!r.known?'未读取':r.active&&s.running?'运行中':'未完成'}</span><button data-ud="view" data-row="${r.index}" data-focus="row-${r.index}">查看课件</button></article>`).join(''):'<div class="ud-empty">'+(s.total?'此分类暂无页面':'课程目录加载中。')+'</div>'}</div>${filtered.length>this.limit?'<button data-ud="more" data-focus="more">显示更多页面</button>':''}</section></div>`;
             if (!complete) this.root.querySelector('[data-ud=start]')?.removeAttribute('disabled');
             if(oldFocus){const el=Array.from(this.root.querySelectorAll('[data-focus]')).find(el=>el.getAttribute('data-focus')===oldFocus);if(el)el.focus({preventScroll:true});}
@@ -5989,6 +6012,11 @@
             if (icveMode) dashboardBtn.addClass('ul-btn-primary').text('打开课程目录');
             dashboardBtn.on('click', () => { if (typeof StudyDashboard !== 'undefined') StudyDashboard.open(true); });
             $row.append(dashboardBtn);
+            if (icveMode) {
+                const directBtn = jquery('<button type="button" class="ul-btn" id="ul_icve_direct">直接提交</button>');
+                directBtn.on('click', () => { if (typeof IcveDirect !== 'undefined') IcveDirect.run(); });
+                $row.append(directBtn);
+            }
             $row.append(jquery('<span class="ul-study-state" id="ul_study_state">未开始</span>'));
             try {
                 let $tools = jquery('.ul-panel .ul-tools');
@@ -6016,6 +6044,21 @@
                     const cache=StudyDashboard.catalogCache;cache.failures.forEach((n,s)=>cache.failures.set(s,0));cache.retryAt.clear();_ulCatalogState=cache;
                 }
                 _ulPracticeQuestions().each(function () { delete this._ulPracticeFailed; });
+                if (typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof IcveDirect !== 'undefined' && IcveDirect.state.running) return;
+                const hasDirectToken = (() => {
+                    try {
+                        if (String(ConfigStore.get().sources.icveToken || '').trim()) return true;
+                        return !!(typeof IcveApi !== 'undefined' && IcveApi && typeof IcveApi.readStoredToken === 'function' && IcveApi.readStoredToken().length > 0);
+                    } catch (e) { return false; }
+                })();
+                if (typeof IS_ICVE !== 'undefined' && IS_ICVE && hasDirectToken && typeof IcveDirect !== 'undefined' && IcveDirect.enabled() && IcveDirect.context()) {
+                    this._manualPaused = false;
+                    this._courseFinished = false;
+                    _ulStudyState('正在直接提交完成状态…');
+                    console.log("[Ulearn-Helper] 已触发直接提交完成状态" + (auto ? "（自动直接提交，可在【来源】页关掉）" : ""));
+                    IcveDirect.run();
+                    return;
+                }
                 if (typeof Icve !== 'undefined' && Icve) Icve.begin();
                 this.logic();
                 if (this._manualPaused) return;
@@ -6032,6 +6075,7 @@
         // 暂停刷课
         stop() {
             this._manualPaused = true;
+            if (typeof IcveDirect !== 'undefined' && IcveDirect.state.running) IcveDirect.stop();
             if (typeof Icve !== 'undefined' && Icve) Icve.stop();
             try {
                 if (this._autoTimer) { clearTimeout(this._autoTimer); this._autoTimer = null; }
@@ -6760,12 +6804,16 @@
             || (typeof e.questions === 'function' && e.questions().length))) throw new Error('当前页包含其他学习任务');
         if ((typeof context.page.isLoaded === 'function' && !context.page.isLoaded())
             || (typeof context.page.loadFailed === 'function' && context.page.loadFailed())) throw new Error('页面尚未加载完成');
-        const crypto = loader.call($w, 'CryptoJS');
+        let crypto = null;
+        try { crypto = loader.call($w, 'CryptoJS'); } catch (e) { }
+        if (!crypto) crypto = $w.CryptoJS;
         if (!crypto || !crypto.DES || !crypto.enc || !crypto.mode || !crypto.pad) throw new Error('平台记录编码尚未就绪');
         let captured = null;
         const original = jq.ajax, sentinel = new Error('完成记录已捕获'), lastSave = context.section.lastSaveRecordTime;
         const sectionRecord = typeof context.section.record === 'function' ? context.section.record() : null;
         const prevSectionStatus = sectionRecord && typeof sectionRecord.status === 'function' ? sectionRecord.status() : undefined;
+        const pageRecord = typeof context.page.record === 'function' ? context.page.record() : null;
+        const prevPageLearned = pageRecord && typeof pageRecord.hasLearned === 'function' ? pageRecord.hasLearned() : undefined;
         try {
             // 捕获平台自己生成的记录，同步恢复 AJAX；不复制鉴权信息。
             jq.ajax = function (options) {
@@ -6777,6 +6825,7 @@
                 }
                 return original.apply(this, arguments);
             };
+            if (prevPageLearned === false) pageRecord.hasLearned(true);
             // autoSave=0 避开平台延迟重试，只同步生成一次当前记录。
             context.section.createRecord(true, 0, context.vm.currentChapter().id(), () => {}, () => {});
         } catch (error) {
@@ -6785,6 +6834,7 @@
             jq.ajax = original;
             context.section.lastSaveRecordTime = lastSave;
             try {
+                if (prevPageLearned === false && pageRecord && typeof pageRecord.hasLearned === 'function') pageRecord.hasLearned(false);
                 if (sectionRecord && typeof sectionRecord.status === 'function' && prevSectionStatus !== undefined) sectionRecord.status(prevSectionStatus);
                 if (sectionRecord && sectionRecord.pageRecords && typeof sectionRecord.pageRecords.removeAll === 'function') sectionRecord.pageRecords.removeAll();
             } catch (e) { }
