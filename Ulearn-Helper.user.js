@@ -3,7 +3,7 @@
 // @name:zh-CN   Ulearn-Helper · OmniCourse (OMC)
 // @name:en      Ulearn-Helper · OmniCourse (OMC)
 // @namespace    http://tampermonkey.net/
-// @version      5.0.4
+// @version      5.0.5
 // @description  OmniCourse (OMC)：支持优学院、智慧职教、超星学习通、知道智慧树、中国大学MOOC 的自动暂停原视频、协议直提/播放控制、AI 智能答题与现代工作台。
 // @homepageURL  https://github.com/ghost0190/Ulearn-Helper
 // @supportURL   https://github.com/ghost0190/Ulearn-Helper/issues
@@ -235,7 +235,7 @@
      * ------------------------------------------------------------------ */
     const state = { token: '', bearer: '', ssoToken: '', studentId: '', platform: PLATFORM, log: [], tokenFrom: '', authError: '' };
     // 构建指纹：诊断输出里带上，更新没生效时一眼能看出来
-    state.buildTag = '5.0.4/omc';
+    state.buildTag = '5.0.5/omc';
     const say = text => { try { env.say(text); } catch (e) { } };
     const trace = (kind, detail) => { state.log.push({ t: Date.now(), kind, detail }); if (state.log.length > 200) state.log.shift(); };
 
@@ -2638,36 +2638,70 @@ function createOmcPlatforms(env) {
             return filled;
         },
         tick(opts) {
-            const media = mediaNodes();
+            // 处理超星视频内弹出的随堂小测，避免视频一直被弹窗卡在暂停状态
+            for (const d of docs()) {
+                try {
+                    const quizBox = d.querySelector('.ans-videoquiz, #popdiv .ans-videoquiz');
+                    if (quizBox && visible(quizBox)) {
+                        const firstOpt = quizBox.querySelector('input[name="ans-videoquiz-opt"], label input[type="radio"], label input[type="checkbox"]');
+                        if (firstOpt && !firstOpt.checked) firstOpt.click();
+                        const submitBtn = quizBox.querySelector('#videoquiz-continue, .ans-videoquiz-submit, button');
+                        if (submitBtn) submitBtn.click();
+                    }
+                } catch (e) { }
+            }
+            const rawMedia = mediaNodes();
+            const media = rawMedia.filter(v => v.currentSrc || v.src || (v.readyState || 0) > 0 || (v.duration || 0) > 0);
+            const activeMedia = media.length ? media : rawMedia;
             const rate = Math.min(2, Math.max(1, Number(opts && opts.rate) || 1.5));
             const statusList = [];
+            const playingTimes = [];
             const paused = !!(opts && opts.paused);
-            for (const v of media) {
-                if (opts && opts.autoMute !== false) v.muted = true;
-                try { v.playbackRate = rate; } catch (e) { }
-                if (v.paused && !v.ended && !paused) {
+            const now = Date.now();
+            for (const v of activeMedia) {
+                if (opts && opts.autoMute !== false) {
+                    try { v.defaultMuted = true; v.muted = true; if (v.volume > 0) v.volume = 0; } catch (e) { }
+                }
+                try {
+                    if (Math.abs((v.playbackRate || 1) - rate) > 0.01 && (!v._omcRateAt || now - v._omcRateAt >= 1500)) {
+                        v._omcRateAt = now;
+                        v.playbackRate = rate;
+                    }
+                } catch (e) { }
+                if (v.paused && !v.ended && !paused && (!v._omcPlayAt || now >= v._omcPlayAt)) {
+                    v._omcPlayAt = now + 2500;
                     try {
                         const d = v.ownerDocument || doc;
-                        const bigPlay = d && d.querySelector('.vjs-big-play-button, .vjs-play-control');
-                        if (bigPlay && typeof bigPlay.click === 'function') bigPlay.click();
+                        const player = d && (v.closest && v.closest('.video-js')) || (d && d.querySelector('.video-js'));
+                        const notPlaying = !player || !player.classList || !player.classList.contains('vjs-playing');
+                        const bigPlay = notPlaying && d && d.querySelector('.vjs-big-play-button');
+                        if (bigPlay && visible(bigPlay) && typeof bigPlay.click === 'function') bigPlay.click();
                     } catch (e) { }
                     try { v.play().catch(() => { }); } catch (e) { }
                 }
-                if (v.duration > 0) statusList.push(Math.round((v.currentTime / v.duration) * 100));
+                if (Number.isFinite(v.duration) && v.duration > 0) {
+                    statusList.push(Math.round((v.currentTime / v.duration) * 100));
+                } else if (Number.isFinite(v.currentTime) && v.currentTime > 0) {
+                    playingTimes.push(Math.floor(v.currentTime));
+                }
             }
             const jobFrames = queryAll('.ans-attach-ct');
             const workIframes = queryAll('iframe[src*="/work/"], iframe.ans-attach-online[src*="work"]');
             const mediaJobs = jobFrames.filter(f => !f.querySelector('iframe[src*="/work/"]'));
             const activeJobs = mediaJobs.length ? mediaJobs : jobFrames;
             const allFinished = activeJobs.length > 0 && activeJobs.every(f => f.classList.contains('ans-job-finished'));
-            const ended = media.length > 0 && media.every(v => v.ended || (v.duration > 0 && v.currentTime >= v.duration - 0.5));
+            const ended = activeMedia.length > 0 && activeMedia.every(v => v.ended || (Number.isFinite(v.duration) && v.duration > 0 && v.currentTime >= v.duration - 0.5));
             const isChildFrame = /\/ananas\/modules\//i.test(href());
             const pct = statusList.length ? Math.max(...statusList) : null;
 
             if (isChildFrame && win && win.parent && win.parent !== win) {
                 try {
-                    const childStatus = pct != null ? '超星视频播放中 ' + pct + '%（' + rate + 'x）' : (ended ? '本段播放结束' : '');
-                    win.parent.postMessage({ __omcCxTick: true, status: childStatus, position: pct, ended, kind: media.length ? 'video' : 'doc' }, '*');
+                    const childStatus = pct != null
+                        ? '超星视频播放中 ' + pct + '%（' + rate + 'x）'
+                        : playingTimes.length
+                            ? '超星视频播放中 ' + Math.max(...playingTimes) + 's（' + rate + 'x）'
+                            : (ended ? '本段播放结束' : '');
+                    win.parent.postMessage({ __omcCxTick: true, status: childStatus, position: pct, ended, kind: activeMedia.length ? 'video' : 'doc' }, '*');
                 } catch (e) { }
             }
 
@@ -2679,9 +2713,18 @@ function createOmcPlatforms(env) {
                 }
                 return { status: '超星视频播放结束', position: 100, done: false };
             }
-            if (media.length) {
+            if (activeMedia.length) {
                 _cxIdlePolls = 0;
-                return { status: pct != null ? '超星视频播放中 ' + pct + '%（' + rate + 'x）' : '超星视频加载播放中…', position: pct, done: false };
+                const anyPlaying = activeMedia.some(v => !v.paused && !v.ended);
+                const maxReady = Math.max(...activeMedia.map(v => Number(v.readyState || 0)));
+                const msg = pct != null
+                    ? '超星视频播放中 ' + pct + '%（' + rate + 'x）'
+                    : playingTimes.length
+                        ? '超星视频播放中 ' + Math.max(...playingTimes) + 's（' + rate + 'x）'
+                        : anyPlaying
+                            ? '超星视频缓冲播放中…'
+                            : (maxReady === 0 ? '正在初始化超星视频流，若浏览器拦截自动播请点一下画面' : '正在启动超星视频播放…');
+                return { status: msg, position: pct, done: false };
             }
             // PPT / PDF / 文档 / 阅读翻页处理
             const nextSlide = queryAll('.nextBtn, #next, .turnpage_btn .next, .mke_next, .arrow-right')[0];
@@ -3032,7 +3075,7 @@ function createOmcPlatforms(env) {
         return;
     }
     const RuntimeTrace = {
-        codeVersion: '5.0.4',
+        codeVersion: '5.0.5',
         instance: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
         events: [], limit: 200,
         record(event, data) {
@@ -7160,7 +7203,7 @@ function createOmcPlatforms(env) {
             if (!panel) return false;
             const existing = document.getElementById('ul_study_row');
             if (existing && panel.contains(existing)) return true;
-            let savedRate = typeof Icve !== 'undefined' && Icve ? '2.00' : '6.00';
+            let savedRate = typeof Icve !== 'undefined' && Icve ? '2.00' : (typeof OmcPlatforms !== 'undefined' && OmcPlatforms && OmcPlatforms.active() ? '1.50' : '6.00');
             try { savedRate = this.$rateText.find('input').val() || savedRate; } catch (e) {}
             // 学习控制条挂载到悬浮窗，避免非法表格结构影响布局。
             this.$startBtn = jquery('<button class="ul-btn ul-btn-primary" id="ul_study_start">开始刷课</button>');
