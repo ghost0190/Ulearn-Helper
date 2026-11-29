@@ -3,7 +3,7 @@
 // @name:zh-CN   Ulearn-Helper
 // @name:en      Ulearn-Helper
 // @namespace    http://tampermonkey.net/
-// @version      4.21.11
+// @version      4.21.12
 // @description  Ulearn-Helper：支持优学院与智慧职教的学习进度、课件连续播放、目录导航及 AI 练习辅助。
 // @homepageURL  https://github.com/ghost0190/Ulearn-Helper
 // @supportURL   https://github.com/ghost0190/Ulearn-Helper/issues
@@ -227,9 +227,9 @@
     /* ------------------------------------------------------------------ *
      * 3. 请求与鉴权
      * ------------------------------------------------------------------ */
-    const state = { token: '', bearer: '', platform: PLATFORM, log: [], tokenFrom: '' };
+    const state = { token: '', bearer: '', ssoToken: '', studentId: '', platform: PLATFORM, log: [], tokenFrom: '' };
     // 构建指纹：诊断输出里带上，更新没生效时一眼能看出来
-    state.buildTag = '4.21.11/leaf+level+1';
+    state.buildTag = '4.21.12/icve-direct-fix';
     const say = text => { try { env.say(text); } catch (e) { } };
     const trace = (kind, detail) => { state.log.push({ t: Date.now(), kind, detail }); if (state.log.length > 200) state.log.shift(); };
 
@@ -366,7 +366,10 @@
                 const r = await call(HOSTS[state.platform] + '/prod-api/auth/passLogin?token=' + encodeURIComponent(value));
                 const access = r.json && Number(r.json.code) === 200 && r.json.data && r.json.data.access_token;
                 if (access && await works(access, 'bearer')) {
-                    state.token = value; state.bearer = access; state.tokenFrom = item.from + ' (passLogin)';
+                    // 7.0.3 的 set_user_auth_token 在 passLogin 之后把 self.token 换成
+                    // access_token；职教云的加密 key 由 md5(self.token) 派生，必须跟着换。
+                    state.ssoToken = value; state.token = access; state.bearer = access;
+                    state.tokenFrom = item.from + ' (passLogin)';
                     trace('auth.ok', { from: item.from, mode: 'passLogin' });
                     return true;
                 }
@@ -374,6 +377,22 @@
         }
         say('已找到 ' + candidates.length + ' 个候选 token，但都被服务器拒绝（可在设置里手填 ICVE Token）');
         return false;
+    }
+
+    /**
+     * zyk 的 studyRecord 带 studentId。7.0.3 是先 GET /prod-api/system/user/getInfo，
+     * 取 data.user.userId。页面 Vuex 里不一定有，所以这里显式补齐并缓存。
+     */
+    async function ensureStudentId() {
+        if (state.studentId) return state.studentId;
+        if (state.platform !== 'zyk' || !state.bearer) return '';
+        try {
+            const user = await Adapters.zyk.user();
+            const id = user && (user.userId != null ? user.userId : (user.studentId != null ? user.studentId : user.id));
+            if (id != null && String(id).trim() !== '') state.studentId = String(id).trim();
+            trace('user.info', { ok: !!state.studentId });
+        } catch (e) { trace('user.info.error', String(e && e.message || e)); }
+        return state.studentId;
     }
 
     /* ------------------------------------------------------------------ *
@@ -394,6 +413,12 @@
                 const r = await call(HOSTS.zyk + '/prod-api/teacher/courseContent/studyList?level=' + (level || 1)
                     + '&parentId=' + encodeURIComponent(parentId || 0) + '&courseInfoId=' + encodeURIComponent(courseInfoId));
                 return Array.isArray(r.json) ? r.json : ((r.json && r.json.data) || []);
+            },
+            /** 登录用户信息：7.0.3 的 set_user_info 从这里取 user.userId 当 studentId */
+            async user() {
+                const r = await call(HOSTS.zyk + '/prod-api/system/user/getInfo');
+                const j = r.json;
+                return (j && ((j.data && (j.data.user || (j.data.userId != null ? j.data : null))) || j.user)) || null;
             },
             async recordId(sourceId) {
                 // 先打点计数（平台要求），再读 studentStudyRecord.id
@@ -466,7 +491,10 @@
                 return r.json && r.json.data;
             },
             async submit(payload) {
-                const key = zjy2Key(state.token || state.bearer);
+                // 7.0.3 的 plus.py：passLogin 后 self.token = access_token，
+                // encrypt_study_records 用 md5(self.token)[:16] 作 key。
+                // 这里必须用 bearer；用 sso token 派生会导致服务端解不开。
+                const key = zjy2Key(state.bearer || state.token);
                 const param = encodeURIComponent(aesEncrypt(JSON.stringify(payload), key));
                 const r = await call(HOSTS.zjy2 + '/prod-api/spoc/studyRecord/update', {
                     method: 'POST', body: JSON.stringify({ param }),
@@ -579,24 +607,32 @@
         const p = state.platform, t0 = Date.now();
         if (p === 'zyk') {
             const { courseInfoId, task } = target;
-            const total = durationOf(task, kindOf(task));
             // 原版 get_save_study_need_id 在 studentStudyRecord 为 None 时 return None，
             // 然后照样把 "id": null 发出去，让服务端按 sourceId 建记录。
-            // 之前这里直接 return 失败，等于把能跑的情况判死了。
+            // 详情接口只用来取已有记录 id：它 400「课件不存在」时读不到 id，
+            // 但不代表这条资源不能提交，所以不再提前 return。
             const detail = await Adapters.zyk.detail(task.id);
-            if (!detail.ok || !detail.data) {
-                return { ok: false, accepted: false, verified: false,
-                    reason: '资源详情读取失败，已跳过提交（code=' + (detail.code ?? '未知') + '）' };
+            const detailOk = !!(detail.ok && detail.data);
+            const recTotal = Number(detail.record?.totalNum || task.studentStudyRecord?.totalNum || 0);
+            const total = recTotal > 0 ? recTotal : durationOf(task, leafKind(task));
+            let id = detailOk
+                ? (detail.record?.id ?? task.studentStudyRecord?.id ?? null)
+                : (task.studentStudyRecord?.id ?? null);
+            if (id == null && detailOk) id = await Adapters.zyk.recordId(task.id);
+            // 7.0.3 的 studentId 来自 getInfo.user.userId；页面读不到时显式补齐。
+            const studentId = String(target.studentId || await ensureStudentId() || '').trim();
+            if (!studentId) {
+                return { ok: false, accepted: false, verified: false, verifiedDetail: detail.code,
+                    reason: '读不到 studentId（/prod-api/system/user/getInfo 未返回 userId），已停止提交' };
             }
-            let id = detail.record?.id ?? task.studentStudyRecord?.id ?? null;
-            if (id == null) id = await Adapters.zyk.recordId(task.id);
             const payload = {
                 courseInfoId, id, parentId: task.parentId || 0, studyTime: total,
-                sourceId: task.id, studentId: target.studentId,
+                sourceId: task.id, studentId,
                 actualNum: total, lastNum: total, totalNum: total,
             };
             const r = await Adapters.zyk.submit(payload);
-            if (!r.ok && /您没学习当前开课/.test(String(r.raw?.json?.msg || ''))) {
+            const msg = String((r.raw && r.raw.json && r.raw.json.msg) || (r.raw && r.raw.text) || '');
+            if (!r.ok && /您没学习当前开课/.test(msg)) {
                 return { ok: false, accepted: false, verified: false, stopCourse: true,
                     reason: '平台提示「您没学习当前开课」，已停止。请在智慧职教「我的课程」确认当前账号和开课班次。' };
             }
@@ -644,7 +680,9 @@
             const total = durationOf(task, kindOf(task));
             const payload = {
                 courseId, courseInfoId, sourceId: task.id, parentId: parentId || 0,
-                actualNum: total, lastNum: total, totalNum: total, studyDuration: total,
+                // 7.0.3 的 complete_study_record 里 lastNum 明确写 0，其余三个才填 999；
+                // 之前把四个字段都写成 999，与客户端不一致。
+                actualNum: total, lastNum: 0, totalNum: total, studyDuration: total,
             };
             const r = await Adapters.ai.submit(payload);
             // AI 优课没有单任务的读回接口，以接口 code 为准，并在结果里标注 verified=false
@@ -874,8 +912,19 @@
     /** 叶子节点缺少类型证据时保留为未分类。 */
     function leafKind(task) {
         const raw = task.raw || task;
+        // 原生目录用 isTaskPoint=0 标记「非任务点」，平台自己也不会保存它的进度
+        if (raw.isTaskPoint != null && String(raw.isTaskPoint).trim() !== '' && Number(raw.isTaskPoint) === 0) return 'unknown';
         const examId = String(raw.examId ?? '').trim();
         if (examId && !/^(?:0|null|undefined|false)$/i.test(examId)) return 'exam';
+        // 资源库的 fileType 恒为「子节点」，真正稳定的类型码是 nrlx（原生目录同样按它渲染）：
+        //   2/11 视频/音频，1/3/12/13 PPT/文档/图片/文本，4/5/6 作业/考试/练习，7/15 讨论/任务
+        const nrlx = Number(raw.nrlx != null ? raw.nrlx : raw.nrLx);
+        if (Number.isFinite(nrlx) && nrlx > 0) {
+            if (nrlx === 2 || nrlx === 11) return 'media';
+            if (nrlx === 4 || nrlx === 5 || nrlx === 6) return 'exam';
+            if (nrlx === 7 || nrlx === 15) return 'manual';
+            if (nrlx === 1 || nrlx === 3 || nrlx === 12 || nrlx === 13) return 'document';
+        }
         const fileType = String(raw.fileType || raw.type || raw.contentType || '').trim().toLowerCase();
         const declared = Object.hasOwn(FILE_TYPE_MAP, fileType) ? FILE_TYPE_MAP[fileType] : 'unknown';
         if (declared !== 'unknown' && declared !== 'folder') return declared;
@@ -919,6 +968,7 @@
                     fileUrl: String(node.fileUrl || node.fileGenUrl || ''),
                     typeId: node.typeId != null ? String(node.typeId) : '',
                     examId: node.examId, last: node.last,
+                    nrlx: node.nrlx != null ? String(node.nrlx) : '',
                     kind: state.platform === 'zyk' ? leafKind(node) : kindOf(node),
                     done: !!(rec && Number(rec.totalNum) > 0 && Number(rec.actualNum) >= Number(rec.totalNum)),
                     record: rec, raw: node, childCount: 0,
@@ -1035,6 +1085,7 @@
         adapters: Adapters,
         crypto: { aesEncrypt, md5, b64encode },
         ensureAuth,
+        ensureStudentId,
         readStoredToken,
         studyOnce,
         answerQuestions,
@@ -1092,6 +1143,10 @@
             }
             const btn = document.getElementById('ul_icve_run');
             if (btn) btn.disabled = this.state.running;
+            const paperBtn = document.getElementById('ul_icve_paper_run');
+            if (paperBtn) paperBtn.disabled = this.state.running;
+            const scanBtn = document.getElementById('ul_icve_scan');
+            if (scanBtn) scanBtn.disabled = this.state.running;
             const one = document.getElementById('ul_icve_onekey');
             if (one) { one.disabled = this.state.running; one.textContent = this.state.running ? '直提中…' : '一键直提'; }
             const stop = document.getElementById('ul_icve_stop');
@@ -1135,7 +1190,8 @@
                 courseInfoId: q('courseInfoId') || deep('courseInfoId', 'courseInfoid') || pick('courseInfoId', 'id'),
                 courseId: q('courseId') || deep('courseId', 'courseid') || pick('courseId'),
                 classId: q('classId') || deep('classId', 'classid') || pick('classId'),
-                studentId: pick('studentId', 'userId') || String($w.currentUserId || '') || deep('userId', 'id'),
+                // 注意不能从 params/store/info 里用 'id' 当 studentId，否则会把课程/课件 id 当成学号跳过 getInfo
+                studentId: pick('studentId', 'userId') || String($w.currentUserId || '') || deep('studentId', 'userId'),
                 // 资源库里还有一组 id：课程首页的 id 与 courseInfoId 并不总是同一个
                 id: q('id') || '',
                 token: '',
@@ -1144,6 +1200,12 @@
             // 资源库课程首页只有 id，先当作 courseInfoId 交上去，resolveTarget 会再从课程列表纠正
             if (!base.courseInfoId && base.id && this.api && this.api.platform === 'zyk') base.courseInfoId = base.id;
             return base.courseInfoId || base.courseId ? base : null;
+        },
+
+        async resolveContext(ctx) {
+            if (!ctx || !this.api || typeof this.api.resolveTarget !== 'function') return ctx;
+            if (ctx.courseId && (this.api.platform !== 'zjy2' || ctx.classId)) return ctx;
+            try { return await this.api.resolveTarget(ctx); } catch (e) { return ctx; }
         },
 
         async ensureReady() {
@@ -1157,7 +1219,7 @@
         /** 只读扫描：把目录列出来，不提交任何东西 */
         async scan() {
             if (!(await this.ensureReady())) return null;
-            const ctx = this.context();
+            const ctx = await this.resolveContext(this.context());
             this.say('正在读取课程目录…');
             const tasks = await this.api.scanTree(ctx, {});
             const group = k => tasks.filter(t => t.kind === k).length;
@@ -1176,10 +1238,11 @@
                 this.toast(lines.join(' ｜ '));
                 return;
             }
-            const ctx = this.context();
+            const ctx = await this.resolveContext(this.context());
             this.busy = true;
             this.state.running = true;
             this.state.done = 0;
+            this.state.total = 0;
             this.state.summary = null;
             this.controller = new AbortController();
             this.sync();
@@ -1290,7 +1353,8 @@
             add(authOk, authOk ? '鉴权通过（来源：' + (this.api.state.tokenFrom || '未知') + '）' : '鉴权失败：所有候选 token 都被服务器拒绝');
 
             // ③ 课程参数
-            const ctx = this.context();
+            const rawCtx = this.context();
+            const ctx = authOk && rawCtx ? await this.resolveContext(rawCtx) : rawCtx;
             add(!!ctx, ctx ? '课程参数：courseInfoId=' + (ctx.courseInfoId || '-') + ' courseId=' + (ctx.courseId || '-')
                 + ' classId=' + (ctx.classId || '-') : '读不到课程参数：请在课程目录页或课件页点击');
 
@@ -1362,9 +1426,12 @@
             if (this.busy) { this.say('正在执行，请先停止'); return; }
             if (!this.answerEnabled()) { this.say('协议答题已在设置里关闭'); return; }
             if (!(await this.ensureReady())) return;
-            const ctx = this.context();
+            const ctx = await this.resolveContext(this.context());
             this.busy = true;
             this.state.running = true;
+            this.state.done = 0;
+            this.state.total = 0;
+            this.controller = new AbortController();
             this.sync();
             try {
                 const tasks = await this.api.scanTree(ctx, {});
@@ -2100,11 +2167,11 @@
         return true;
     }
     if (!claimRuntime()) {
-        console.info('[Ulearn-Helper][trace] duplicate_runtime_skipped code=4.21.11');
+        console.info('[Ulearn-Helper][trace] duplicate_runtime_skipped code=4.21.12');
         return;
     }
     const RuntimeTrace = {
-        codeVersion: '4.21.11',
+        codeVersion: '4.21.12',
         instance: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
         events: [], limit: 200,
         record(event, data) {
@@ -6472,7 +6539,7 @@
             if (!vm || typeof vm.currentPage !== 'function' || typeof vm.currentSection !== 'function') return null;
             const page = vm.currentPage(), section = vm.currentSection();
             if (!page || !section || typeof page.pageElements !== 'function' || typeof section.createRecord !== 'function') return null;
-            const videos = page.pageElements().filter(e => e.type() === 4).map(e => {
+            const videos = page.pageElements().filter(e => Number(e.type()) === 4).map(e => {
                 const r = e.record();
                 return { elementId: String(e.id()), id: String(r.videoId()), status: Number(r.status()),
                     current: typeof r.positionTime === 'function' ? Number(r.positionTime()) : 0,
@@ -10358,9 +10425,24 @@ function AntiCheatProbe() {
                 hint: "默认 2；请求仍按间隔启动，遇到限流可降为 1"
             }, ConfigStore.get());
             wrap.appendChild(concurrencyF.el);
+            const fields = [gapF, concurrencyF];
             if (IS_ICVE) {
                 const icveBox = UI.el('section', { class: 'ul-icve-box' });
-                icveBox.appendChild(UI.el('h3', { text: '智慧职教目录诊断' }));
+                icveBox.appendChild(UI.el('h3', { text: '智慧职教协议直提与诊断' }));
+                icveBox.appendChild(mk('sources.icveDirect', '启用协议直提', '直接提交 studyRecord 并回读校验'));
+                icveBox.appendChild(mk('sources.icveAnswer', '启用协议答题', '直接获取试卷并提交答案'));
+                const tokenF = UI.field({
+                    path: 'sources.icveToken', type: 'secret', label: 'ICVE Token（可选）',
+                    placeholder: '留空自动从页面登录态读取'
+                }, ConfigStore.get());
+                const delayF = UI.field({
+                    path: 'sources.icveDelay', type: 'number', label: '任务间隔（毫秒）', min: 0, max: 10000,
+                    hint: '默认 800；0 表示不等待'
+                }, ConfigStore.get());
+                icveBox.appendChild(tokenF.el);
+                icveBox.appendChild(delayF.el);
+                fields.push(tokenF, delayF);
+                const row = UI.el('div', { class: 'ul-icve-row' });
                 const diagnoseBtn = UI.el('button', { type: 'button', class: 'ul-sbtn', text: '诊断目录与进度' });
                 UI.cap(diagnoseBtn, 'click', async function () {
                     diagnoseBtn.disabled = true;
@@ -10368,11 +10450,25 @@ function AntiCheatProbe() {
                     catch (error) { IcveDirect.say('诊断失败，请刷新课程页面后重试'); }
                     finally { diagnoseBtn.disabled = false; }
                 });
-                icveBox.appendChild(diagnoseBtn);
+                const scanBtn = UI.el('button', { type: 'button', class: 'ul-sbtn', id: 'ul_icve_scan', text: '扫描目录' });
+                UI.cap(scanBtn, 'click', function () { IcveDirect.scan(); });
+                const runBtn = UI.el('button', { type: 'button', class: 'ul-btn ul-btn-primary', id: 'ul_icve_run', text: '开始直提' });
+                UI.cap(runBtn, 'click', function () { IcveDirect.run(); });
+                const paperBtn = UI.el('button', { type: 'button', class: 'ul-sbtn', id: 'ul_icve_paper_run', text: '协议答题' });
+                UI.cap(paperBtn, 'click', function () { IcveDirect.runPapers(); });
+                const stopBtn = UI.el('button', { type: 'button', class: 'ul-sbtn', id: 'ul_icve_stop', text: '停止' });
+                stopBtn.hidden = true;
+                UI.cap(stopBtn, 'click', function () { IcveDirect.stop(); });
+                [diagnoseBtn, scanBtn, runBtn, paperBtn, stopBtn].forEach(b => row.appendChild(b));
+                icveBox.appendChild(row);
+                const bar = UI.el('progress', { id: 'ul_icve_bar', max: 1, value: 0 });
+                bar.hidden = true;
+                icveBox.appendChild(bar);
                 icveBox.appendChild(UI.el('div', { class: 'ul-icve-state', id: 'ul_icve_state', text: '未开始' }));
                 wrap.appendChild(icveBox);
+                setTimeout(() => { try { IcveDirect.sync(); } catch (e) { } }, 0);
             }
-            return { el: wrap, fields: [] };
+            return { el: wrap, fields };
         },
         // 分页：AI 接口
         _paneAI() {
