@@ -3,7 +3,7 @@
 // @name:zh-CN   Ulearn-Helper · OmniCourse (OMC)
 // @name:en      Ulearn-Helper · OmniCourse (OMC)
 // @namespace    http://tampermonkey.net/
-// @version      5.0.3
+// @version      5.0.4
 // @description  OmniCourse (OMC)：支持优学院、智慧职教、超星学习通、知道智慧树、中国大学MOOC 的自动暂停原视频、协议直提/播放控制、AI 智能答题与现代工作台。
 // @homepageURL  https://github.com/ghost0190/Ulearn-Helper
 // @supportURL   https://github.com/ghost0190/Ulearn-Helper/issues
@@ -235,7 +235,7 @@
      * ------------------------------------------------------------------ */
     const state = { token: '', bearer: '', ssoToken: '', studentId: '', platform: PLATFORM, log: [], tokenFrom: '', authError: '' };
     // 构建指纹：诊断输出里带上，更新没生效时一眼能看出来
-    state.buildTag = '5.0.3/omc';
+    state.buildTag = '5.0.4/omc';
     const say = text => { try { env.say(text); } catch (e) { } };
     const trace = (kind, detail) => { state.log.push({ t: Date.now(), kind, detail }); if (state.log.length > 200) state.log.shift(); };
 
@@ -1254,7 +1254,7 @@
     const IcveDirect = {
         busy: false,
         api: null,          // 由 main 注入（createIcveApi 的实例）
-        state: { running: false, done: 0, total: 0, message: '', summary: null, lastRun: null },
+        state: { running: false, done: 0, total: 0, todoTotal: 0, targetKey: '', targets: [], completedIds: [], message: '', summary: null, lastRun: null },
         controller: null,
         bind(api) { this.api = api || null; return this; },
 
@@ -1392,11 +1392,15 @@
                 return;
             }
             const ctx = await this.resolveContext(this.context());
+            const targetKey = ctx ? [ctx.courseInfoId, ctx.courseId, ctx.classId].filter(Boolean).join('|') : '';
             this.busy = true;
             this.state.running = true;
             this.state.done = 0;
             this.state.total = 0;
             this.state.todoTotal = 0;
+            this.state.targetKey = targetKey;
+            this.state.targets = [];
+            this.state.completedIds = [];
             this.state.currentId = '';
             this.state.currentName = '';
             this.state.summary = null;
@@ -1425,6 +1429,18 @@
                         });
                     if (fromPage.length) targets = fromPage;
                 }
+                this.state.targets = targets.map(t => ({
+                    id: String(t.id),
+                    name: String(t.name || ''),
+                    kind: t.kind,
+                    done: !!t.done,
+                    chapterTitle: String(t.chapterName || t.parentName || ''),
+                    sectionTitle: String(t.sectionName || ''),
+                }));
+                this.state.completedIds = targets.filter(t => t.done).map(t => String(t.id));
+                if (typeof Icve !== 'undefined' && Icve && typeof Icve.markComplete === 'function') {
+                    for (const id of this.state.completedIds) { try { Icve.markComplete(id); } catch (e) { } }
+                }
                 this.state.total = targets.length;
                 this.sync();
                 if (!targets.length) {
@@ -1451,8 +1467,14 @@
                     const r = await this.api.studyOnce(Object.assign({}, ctx, { task: t.raw, parentId: t.parentId }));
                     results.push(Object.assign({ id: t.id, name: t.name, kind: t.kind }, r));
                     this.state.done++;
-                    if (r.ok && typeof Icve !== 'undefined' && Icve && typeof Icve.markComplete === 'function') {
-                        try { Icve.markComplete(t.id); } catch (e) { }
+                    if (r.ok) {
+                        const tid = String(t.id);
+                        if (!this.state.completedIds.includes(tid)) this.state.completedIds.push(tid);
+                        const item = this.state.targets.find(x => x.id === tid);
+                        if (item) item.done = true;
+                        if (typeof Icve !== 'undefined' && Icve && typeof Icve.markComplete === 'function') {
+                            try { Icve.markComplete(t.id); } catch (e) { }
+                        }
                     }
                     this.say('[' + this.state.done + '/' + todo.length + '] ' + String(t.name).slice(0, 24) + '：'
                         + (r.ok ? (r.verified === true ? '服务器已确认' : r.verified === null ? '已提交（无法回读确认）' : '已提交') : '失败 ' + (r.reason || '')));
@@ -1491,7 +1513,7 @@
                 try { if (typeof OmcMediaGuard !== 'undefined') { if (ConfigStore.get().sources.autoPauseVideo !== false) OmcMediaGuard.pauseAll(); OmcMediaGuard.lock(false); } } catch (e) { }
                 try { if (typeof OmcLog !== 'undefined') OmcLog.add('info', this.state.message || '直接提交结束'); } catch (e) { }
                 const finalMsg = this.state.message;
-                try { if (typeof Icve !== 'undefined' && Icve && typeof Icve.loadDirectory === 'function') Icve.loadDirectory(true); } catch (e) { }
+                try { if (typeof Icve !== 'undefined' && Icve && typeof Icve.loadDirectory === 'function') Icve.loadDirectory(false); } catch (e) { }
                 if (finalMsg && typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof StudyDashboard !== 'undefined') StudyDashboard.message = finalMsg;
                 this.sync();
                 setTimeout(() => { try { if (typeof Icve !== 'undefined' && Icve) Icve.sync(true); if (finalMsg && typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof StudyDashboard !== 'undefined') { StudyDashboard.message = finalMsg; StudyDashboard.signature = ''; StudyDashboard.sync(); } } catch (e) { } }, 120);
@@ -1658,7 +1680,7 @@
                 try { if (typeof OmcMediaGuard !== 'undefined') { if (ConfigStore.get().sources.autoPauseVideo !== false) OmcMediaGuard.pauseAll(); OmcMediaGuard.lock(false); } } catch (e) { }
                 try { if (typeof OmcLog !== 'undefined') OmcLog.add('info', this.state.message || '直接提交结束'); } catch (e) { }
                 const finalMsg = this.state.message;
-                try { if (typeof Icve !== 'undefined' && Icve && typeof Icve.loadDirectory === 'function') Icve.loadDirectory(true); } catch (e) { }
+                try { if (typeof Icve !== 'undefined' && Icve && typeof Icve.loadDirectory === 'function') Icve.loadDirectory(false); } catch (e) { }
                 if (finalMsg && typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof StudyDashboard !== 'undefined') StudyDashboard.message = finalMsg;
                 this.sync();
                 setTimeout(() => { try { if (typeof Icve !== 'undefined' && Icve) Icve.sync(true); if (finalMsg && typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof StudyDashboard !== 'undefined') { StudyDashboard.message = finalMsg; StudyDashboard.signature = ''; StudyDashboard.sync(); } } catch (e) { } }, 120);
@@ -2401,13 +2423,13 @@ function createOmcPlatforms(env) {
 
     function docs(root = doc) {
         const out = [root];
-        for (let i = 0; i < out.length && i < 12; i++) {
+        for (let i = 0; i < out.length && i < 40; i++) {
             let frames = [];
             try { frames = Array.from(out[i].querySelectorAll('iframe, frame')); } catch (e) { continue; }
             for (const f of frames) {
                 try {
                     const cd = f.contentDocument;
-                    if (cd && !out.includes(cd) && out.length < 12) out.push(cd);
+                    if (cd && !out.includes(cd) && out.length < 40) out.push(cd);
                 } catch (e) { }
             }
         }
@@ -2492,14 +2514,29 @@ function createOmcPlatforms(env) {
         return clicks;
     }
 
-    // 1. 超星学习通 (OCSJS cx logic)
+    // 1. 超星学习通 (OCSJS cx logic + multi-level ananas/mooc2-ans iframe bridge)
+    let _cxChildReport = { ts: 0, status: '', position: null, ended: false, kind: '' };
+    let _cxIdlePolls = 0;
+    try {
+        if (win && typeof win.addEventListener === 'function' && !win.__omcCxMsgHooked) {
+            win.__omcCxMsgHooked = 1;
+            win.addEventListener('message', ev => {
+                const d = ev && ev.data;
+                if (d && d.__omcCxTick && typeof d === 'object') {
+                    _cxChildReport = { ts: Date.now(), status: String(d.status || ''), position: d.position ?? null, ended: !!d.ended, kind: String(d.kind || '') };
+                }
+            });
+        }
+    } catch (e) { }
+
     const cx = {
         id: 'chaoxing',
         name: '超星学习通',
         isStudy() {
             const u = href();
-            if (/\/work\/|\/exam-ans\/|\/mooc2\/work\//i.test(u)) return false;
-            return /\/mycourse\/studentstudy|\/knowledge\/cards|\/mooc-ans\//i.test(u) || !!doc.querySelector('#coursetree, .posCatalog_select, .chapter_item');
+            if (/\/work\/|\/exam-ans\/|\/mooc2\/work\/|\/doHomeWorkNew/i.test(u)) return false;
+            return /\/mycourse\/studentstudy|\/knowledge\/cards|\/mooc-ans\/|\/mooc2-ans\/|\/ananas\/modules\/(?:video|audio|ppt|pdf|doc|book|read)/i.test(u)
+                || !!doc.querySelector('#coursetree, .posCatalog_select, .chapter_item, .ans-attach-ct, .ans-attach-online, #video, .video-js');
         },
         isAssessment() {
             return /\/work\/|\/exam-ans\/|\/mooc2\/work\/|\/doHomeWorkNew/i.test(href()) || queryAll('.TiMu, .questionLi').length > 0;
@@ -2604,30 +2641,93 @@ function createOmcPlatforms(env) {
             const media = mediaNodes();
             const rate = Math.min(2, Math.max(1, Number(opts && opts.rate) || 1.5));
             const statusList = [];
+            const paused = !!(opts && opts.paused);
             for (const v of media) {
                 if (opts && opts.autoMute !== false) v.muted = true;
                 try { v.playbackRate = rate; } catch (e) { }
-                if (v.paused && !v.ended && !(opts && opts.paused)) {
+                if (v.paused && !v.ended && !paused) {
+                    try {
+                        const d = v.ownerDocument || doc;
+                        const bigPlay = d && d.querySelector('.vjs-big-play-button, .vjs-play-control');
+                        if (bigPlay && typeof bigPlay.click === 'function') bigPlay.click();
+                    } catch (e) { }
                     try { v.play().catch(() => { }); } catch (e) { }
                 }
                 if (v.duration > 0) statusList.push(Math.round((v.currentTime / v.duration) * 100));
             }
-            // Also detect completed job frame / ended media
             const jobFrames = queryAll('.ans-attach-ct');
-            const allFinished = jobFrames.length > 0 && jobFrames.every(f => f.classList.contains('ans-job-finished'));
-            const ended = media.length > 0 && media.every(v => v.ended);
-            if (allFinished || ended) {
-                const moved = this.advanceNext();
-                return { status: moved ? '本节已完成，切换到下一节…' : '当前章节已全部完成', done: !moved };
-            }
-            // PPT / Document slides
-            const nextSlide = queryAll('.nextBtn, #next, .turnpage_btn .next')[0];
-            if (!media.length && nextSlide && !nextSlide.disabled) {
-                try { nextSlide.click(); } catch (e) { }
-                return { status: '正在自动翻页浏览文档课件…', done: false };
-            }
+            const workIframes = queryAll('iframe[src*="/work/"], iframe.ans-attach-online[src*="work"]');
+            const mediaJobs = jobFrames.filter(f => !f.querySelector('iframe[src*="/work/"]'));
+            const activeJobs = mediaJobs.length ? mediaJobs : jobFrames;
+            const allFinished = activeJobs.length > 0 && activeJobs.every(f => f.classList.contains('ans-job-finished'));
+            const ended = media.length > 0 && media.every(v => v.ended || (v.duration > 0 && v.currentTime >= v.duration - 0.5));
+            const isChildFrame = /\/ananas\/modules\//i.test(href());
             const pct = statusList.length ? Math.max(...statusList) : null;
-            return { status: pct != null ? '超星视频播放中 ' + pct + '%（' + rate + 'x）' : '等待超星任务点加载…', position: pct, done: false };
+
+            if (isChildFrame && win && win.parent && win.parent !== win) {
+                try {
+                    const childStatus = pct != null ? '超星视频播放中 ' + pct + '%（' + rate + 'x）' : (ended ? '本段播放结束' : '');
+                    win.parent.postMessage({ __omcCxTick: true, status: childStatus, position: pct, ended, kind: media.length ? 'video' : 'doc' }, '*');
+                } catch (e) { }
+            }
+
+            if (allFinished || ended) {
+                _cxIdlePolls = 0;
+                if (!isChildFrame) {
+                    const moved = this.advanceNext();
+                    return { status: moved ? '本节已完成，切换到下一节…' : '当前章节已全部完成', done: !moved };
+                }
+                return { status: '超星视频播放结束', position: 100, done: false };
+            }
+            if (media.length) {
+                _cxIdlePolls = 0;
+                return { status: pct != null ? '超星视频播放中 ' + pct + '%（' + rate + 'x）' : '超星视频加载播放中…', position: pct, done: false };
+            }
+            // PPT / PDF / 文档 / 阅读翻页处理
+            const nextSlide = queryAll('.nextBtn, #next, .turnpage_btn .next, .mke_next, .arrow-right')[0];
+            if (nextSlide && !nextSlide.disabled) {
+                _cxIdlePolls = 0;
+                try { nextSlide.click(); } catch (e) { }
+                return { status: '正在自动翻页浏览超星文档/PPT…', done: false };
+            }
+            const readerBox = queryAll('#panView, .mkeRiu, .documentImg, .reader-container, .fileBox')[0];
+            if (readerBox) {
+                _cxIdlePolls = 0;
+                try {
+                    const maxScroll = (readerBox.scrollHeight || 0) - (readerBox.clientHeight || 0);
+                    if (maxScroll > 0 && (readerBox.scrollTop || 0) < maxScroll - 4) {
+                        readerBox.scrollTop = Math.min(maxScroll, (readerBox.scrollTop || 0) + 360);
+                        return { status: '正在自动阅读超星文档课件…', done: false };
+                    }
+                } catch (e) { }
+            }
+            // 跨源子 iframe 回传实时进度
+            if (_cxChildReport.ts && Date.now() - _cxChildReport.ts < 5000) {
+                _cxIdlePolls = 0;
+                if (_cxChildReport.ended) {
+                    const moved = this.advanceNext();
+                    return { status: moved ? '本节已完成，切换到下一节…' : '当前章节已全部完成', done: !moved };
+                }
+                if (_cxChildReport.status) return { status: _cxChildReport.status, position: _cxChildReport.position, done: false };
+            }
+            // 检测是否为章节测验任务点（非视频/文档）
+            if (workIframes.length && !activeJobs.some(f => !f.classList.contains('ans-job-finished') && !f.querySelector('iframe[src*="/work/"]'))) {
+                return { status: '本节包含章节测验任务点，可切至测验区自动答题', done: false };
+            }
+            // 若当前章节多标签页（#dct1 / #dct2）里存在未点击的视频标签，尝试切换到任务标签
+            const unclickedTab = queryAll('.tabtags span:not(.currents), #mainid .prev_ul li:not(.active)')[0];
+            if (unclickedTab && _cxIdlePolls === 3) {
+                try { unclickedTab.click(); } catch (e) { }
+            }
+            // 若确认页内无多媒体/文档框架且持续 8 轮（~4秒）无任务点，自动跳过纯阅读/空白页推进到下一节
+            _cxIdlePolls++;
+            const onlineFrames = queryAll('iframe.ans-attach-online, iframe[src*="/knowledge/cards"]');
+            if (!isChildFrame && !onlineFrames.length && _cxIdlePolls >= 8) {
+                _cxIdlePolls = 0;
+                const moved = this.advanceNext();
+                if (moved) return { status: '本节无视频/文档任务，自动切换下一节…', done: false };
+            }
+            return { status: onlineFrames.length ? '正在同步超星内置任务点…' : '等待超星任务点加载…', position: null, done: false };
         },
     };
 
@@ -2932,7 +3032,7 @@ function createOmcPlatforms(env) {
         return;
     }
     const RuntimeTrace = {
-        codeVersion: '5.0.3',
+        codeVersion: '5.0.4',
         instance: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
         events: [], limit: 200,
         record(event, data) {
@@ -4745,7 +4845,7 @@ function createOmcPlatforms(env) {
             vm=vm || _ulCourseVM();
             const catalog=_ulCourseCatalog(vm), current=this.read(vm,'currentPage',null);
             const shared=typeof _ulCatalogState!=='undefined' && _ulCatalogState && _ulCatalogState.vm===vm ? _ulCatalogState : this.catalogCache && this.catalogCache.vm===vm ? this.catalogCache : null;
-            const directState = typeof IS_ICVE !== 'undefined' && IS_ICVE && typeof IcveDirect !== 'undefined' ? IcveDirect.state : null;
+            const directState = typeof IcveDirect !== 'undefined' && IcveDirect.state && ((typeof IS_ICVE !== 'undefined' && IS_ICVE) || (IcveDirect.state.targets && IcveDirect.state.targets.length)) ? IcveDirect.state : null;
             const icveDirectRunning = !!(directState && directState.running);
             const direct = directState && icveDirectRunning && Number(directState.todoTotal) > 0 ? {
                 running: true,
@@ -4755,15 +4855,40 @@ function createOmcPlatforms(env) {
                 taskId: String(directState.currentId || ''),
                 taskName: String(directState.currentName || ''),
             } : null;
-            const rows=(catalog?catalog.rows:[]).map((r,i)=>{
+            const directCompletedSet = new Set(icveDirectRunning && Array.isArray(directState && directState.completedIds) ? directState.completedIds.map(String) : []);
+            let rows=(catalog?catalog.rows:[]).map((r,i)=>{
                 const loaded=this.read(r.section,'isRecordLoaded',true) && !(shared && shared.failures.has(r.section));
-                const record=this.read(r.page,'record',{}), complete=loaded && Number(this.read(record,'status',0))===1;
                 const pageId = String(this.read(r.page,'id',''));
-                return {...r,index:i,title:String(this.read(r.page,'name','页面 '+(i+1))),sectionTitle:String(this.read(r.section,'name','')),chapterTitle:String(this.read(r.chapter,'name','')),known:!!loaded,complete,active:r.page===current,directActive:!!(direct && direct.taskId && pageId === direct.taskId)};
+                const record=this.read(r.page,'record',{});
+                const complete=(loaded && Number(this.read(record,'status',0))===1) || directCompletedSet.has(pageId);
+                return {...r,index:i,pageId,title:String(this.read(r.page,'name','页面 '+(i+1))),sectionTitle:String(this.read(r.section,'name','')),chapterTitle:String(this.read(r.chapter,'name','')),known:!!(loaded || directCompletedSet.has(pageId)),complete,active:r.page===current,directActive:!!(direct && direct.taskId && pageId === direct.taskId)};
             });
+            let partial=!catalog || !!catalog.partial || (()=>{const ch=this.read(vm && vm.course,'chapters',[]);return Array.isArray(ch) && ch.some(c=>!this.read(c,'isHide',false) && !this.read(c,'canStudy',false) && !this.read(c,'sections',[]).length);})();
+            if (directState && Array.isArray(directState.targets) && directState.targets.length && (icveDirectRunning || directState.summary)) {
+                let curKey = '';
+                try { const c = IcveDirect.context(); curKey = c ? [c.courseInfoId, c.courseId, c.classId].filter(Boolean).join('|') : ''; } catch (e) { }
+                if (!directState.targetKey || !curKey || directState.targetKey === curKey) {
+                    const domById = new Map(rows.map(r => [r.pageId, r]));
+                    const overlap = rows.filter(r => directState.targets.some(t => t.id === r.pageId)).length;
+                    if (directState.targets.length > rows.length || (rows.length && overlap === 0)) {
+                        const completedAll = new Set(Array.isArray(directState.completedIds) ? directState.completedIds.map(String) : []);
+                        rows = directState.targets.map((t, i) => {
+                            const matched = domById.get(t.id);
+                            const done = !!(t.done || completedAll.has(t.id) || (matched && matched.complete));
+                            return {
+                                index: i, pageId: t.id, page: matched ? matched.page : null, section: matched ? matched.section : null, chapter: matched ? matched.chapter : null,
+                                title: t.name || (matched ? matched.title : '任务 ' + (i + 1)),
+                                sectionTitle: (matched && matched.sectionTitle) || t.sectionTitle || (t.kind === 'media' ? '视频/音频' : '文档/图文'),
+                                chapterTitle: (matched && matched.chapterTitle) || t.chapterTitle || '课程完整目录',
+                                known: true, complete: done, active: matched ? matched.active : false,
+                                directActive: !!(direct && direct.taskId && t.id === direct.taskId),
+                            };
+                        });
+                        partial = false;
+                    }
+                }
+            }
             const completed=rows.filter(r=>r.complete).length, unknown=rows.filter(r=>!r.known).length;
-            const chapters=this.read(vm && vm.course,'chapters',[]);
-            const partial=!catalog || !!catalog.partial || Array.isArray(chapters) && chapters.some(c=>!this.read(c,'isHide',false) && !this.read(c,'canStudy',false) && !this.read(c,'sections',[]).length);
             let position=typeof Icve !== 'undefined' && Icve ? Icve.position() : null;
             try { const video=typeof Icve !== 'undefined' && Icve ? null : _ulVideoProgress(_ulVideoNodes(),0); if(video && Number(video.d)>0)position=Math.min(100,Math.max(0,Math.round(Number(video.c||0)/Number(video.d)*100))); } catch(e) { }
             return {vm,catalog,rows,completed,unknown,partial,current,position,direct,total:rows.length,percent:rows.length?Math.round(completed/rows.length*100):0,running:!!youxueyuan.timer || icveDirectRunning,title:String(this.read(vm && vm.course,'name','课程学习进度')),message:this.message};
@@ -4815,8 +4940,22 @@ function createOmcPlatforms(env) {
             this.root=document.createElement('section');this.root.id='ul-dashboard';this.root.setAttribute('aria-label','OmniCourse (OMC) 学习进度面板');
             this.root.addEventListener('click',e=>{const button=e.target.closest('button[data-ud]');if(!button || !this.root.contains(button) || button.disabled)return;
                 const action=button.dataset.ud,snapshot=this.state();
-                if(action==='original')this.open(false);
-                else if(action==='panel'){this.open(false);if(!document.querySelector('.ul-panel'))Init();const p=document.querySelector('.ul-panel');if(p){p.style.display='';p.classList.remove('ul-collapsed');}}
+                if(action==='original' || action==='panel'){
+                    this.open(false);
+                    if(!document.querySelector('.ul-panel'))Init();
+                    const p=document.querySelector('.ul-panel');
+                    if(p){
+                        p.style.display='';
+                        p.classList.remove('ul-collapsed');
+                        try { ConfigStore.patch('ui.collapsed', false); } catch (err) { }
+                        const w = p.offsetWidth || 420, h = p.offsetHeight || 200;
+                        const curL = parseFloat(p.style.left), curT = parseFloat(p.style.top);
+                        const safeL = Math.min(Math.max(8, Number.isFinite(curL) ? curL : 50), Math.max(8, innerWidth - w - 8));
+                        const safeT = Math.min(Math.max(8, Number.isFinite(curT) ? curT : 54), Math.max(8, innerHeight - Math.min(h, 160) - 8));
+                        p.style.left = safeL + 'px'; p.style.top = safeT + 'px';
+                    }
+                    try { _ulSyncPanelMode(); } catch (err) { }
+                }
                 else if(action==='settings')openSettings();
                 else if(action==='pauseVideo'){if(typeof OmcMediaGuard!=='undefined'){OmcMediaGuard.pauseAll();if(typeof OmcLog!=='undefined')OmcLog.add('info','已静音并暂停页面原视频');}}
                 else if(action==='start') {
@@ -4829,10 +4968,10 @@ function createOmcPlatforms(env) {
                 }
                 else if(action==='pause'){if(typeof IcveDirect!=='undefined' && IcveDirect.state.running)IcveDirect.stop();youxueyuan.stop();}
                 else if(action==='direct'){if(!document.querySelector('.ul-panel'))Init();if(typeof IcveDirect!=='undefined')IcveDirect.run();}
-                else if(action==='retry'){if(typeof Icve !== 'undefined' && Icve)Icve.loadDirectory(true);if(_ulCatalogState){_ulCatalogState.failures.forEach((n,s)=>_ulCatalogState.failures.set(s,0));_ulCatalogState.retryAt.clear();}}
+                else if(action==='retry'){if(typeof IcveDirect!=='undefined' && !IcveDirect.state.running){IcveDirect.state.targets=[];IcveDirect.state.completedIds=[];IcveDirect.state.summary=null;}if(typeof Icve !== 'undefined' && Icve)Icve.loadDirectory(true);if(_ulCatalogState){_ulCatalogState.failures.forEach((n,s)=>_ulCatalogState.failures.set(s,0));_ulCatalogState.retryAt.clear();}}
                 else if(action==='more')this.limit+=80;
                 else if(action==='filter'){this.filter=button.dataset.filter;this.limit=80;}
-                else if(action==='view'){const r=snapshot.rows[Number(button.dataset.row)];if(r && snapshot.vm.selectPage(r.page,r.section,r.chapter)!==false)this.open(false);}
+                else if(action==='view'){const r=snapshot.rows[Number(button.dataset.row)];if(r && r.page && snapshot.vm && snapshot.vm.selectPage(r.page,r.section,r.chapter)!==false)this.open(false);}
                 this.signature='';this.sync();
             });document.body.appendChild(this.root);this.signature='';
         },
@@ -4856,7 +4995,7 @@ function createOmcPlatforms(env) {
             this.root.innerHTML=`<div class="ud-shell"><header class="ud-top"><div><div class="ud-brand">OmniCourse <span class="ud-badge">OMC</span></div><div class="ud-muted">多平台学习工作台 · v${esc(GM_info.script.version)}</div></div><div class="ud-actions"><button data-ud="pauseVideo" data-focus="pauseVideo" title="静音并暂停后台正在播放的原视频">⏸ 原视频</button><button data-ud="panel" data-focus="panel" title="关闭全屏工作台并显示悬浮窗">悬浮窗</button><button data-ud="settings" data-focus="settings">设置</button><button data-ud="original" data-focus="original">返回原课件</button></div></header>
             <h1>${esc(s.title)}</h1><div class="ud-grid"><section class="ud-card"><h2>平台确认的页面进度</h2><div class="ud-percent">${s.partial?'—':s.percent}<span class="ud-muted"> %</span></div><progress max="${Math.max(1,s.total)}" value="${s.completed}" aria-label="已完成页面比例"></progress><div class="ud-stats"><div><b>${s.completed}</b>已完成</div><div><b>${s.total-s.completed-s.unknown}</b>未完成</div><div><b>${s.unknown}</b>未读取</div><div><b>${s.total}</b>可学习页面</div></div><p class="ud-muted">依据已加载目录和平台记录。${s.partial?'课程目录仍在加载，进度暂不完整。':s.unknown?'未读取记录不会计为已完成。':'隐藏及受限页面不计入上述总数。'}</p></section>
             <section class="ud-card"><h2>${complete?'学习项目已完成':s.running?'正在运行':'当前任务'}</h2><div class="ud-current">${esc(cardTitle)}</div><div class="ud-muted">${esc(cardSub)}</div>${s.direct?`<progress max="100" value="${s.direct.percent}" aria-label="直接提交进度"></progress><div class="ud-muted">直接提交进度 ${s.direct.done} / ${s.direct.total}（${s.direct.percent}%）· 无需逐秒播放</div>`:current && s.position!==null?`<progress max="100" value="${s.position}" aria-label="当前视频播放位置"></progress><div class="ud-muted">当前视频播放位置 ${s.position}% · 完成仍以平台记录为准</div>`:''}<div class="ud-status" role="status">${esc(complete?'所有已加载的可学习页面均已完成。':s.message)}</div><div class="ud-actions ud-footer"><button class="ud-primary" data-ud="${s.running?'pause':'start'}" data-focus="run" ${!s.total||complete?'disabled':''}>${s.running?'暂停运行':'开始运行'}</button>${typeof IS_ICVE!=='undefined' && IS_ICVE ? `<button type="button" data-ud="direct" data-focus="direct" ${!s.total||complete||s.running?'disabled':''}>直接提交完成状态</button>` : ''}<button data-ud="retry" data-focus="retry">重试读取进度</button></div></section></div>
-            <section class="ud-card"><h2>页面目录</h2><div class="ud-actions">${[['all','全部'],['running','运行中'],['pending','未完成'],['completed','已完成']].map(([id,name])=>`<button data-ud="filter" data-filter="${id}" data-focus="${id}" aria-pressed="${this.filter===id}" class="${this.filter===id?'ud-selected':''}">${name}</button>`).join('')}</div><div class="ud-pages">${filtered.length?filtered.slice(0,this.limit).map(r=>`<article class="ud-row"><div><div class="ud-row-title">${esc(r.title)}</div><div class="ud-muted">${esc([r.chapterTitle,r.sectionTitle].filter(Boolean).join(' / '))}</div></div><span class="ud-badge ${r.complete?'ud-done':(r.directActive||r.active)&&s.running?'ud-running':''}">${r.complete?'已完成':!r.known?'未读取':(r.directActive||r.active)&&s.running?'运行中':'未完成'}</span><button data-ud="view" data-row="${r.index}" data-focus="row-${r.index}">查看课件</button></article>`).join(''):'<div class="ud-empty">'+(s.total?'此分类暂无页面':'课程目录加载中。')+'</div>'}</div>${filtered.length>this.limit?'<button data-ud="more" data-focus="more">显示更多页面</button>':''}</section></div>`;
+            <section class="ud-card"><h2>页面目录</h2><div class="ud-actions">${[['all','全部'],['running','运行中'],['pending','未完成'],['completed','已完成']].map(([id,name])=>`<button data-ud="filter" data-filter="${id}" data-focus="${id}" aria-pressed="${this.filter===id}" class="${this.filter===id?'ud-selected':''}">${name}</button>`).join('')}</div><div class="ud-pages">${filtered.length?filtered.slice(0,this.limit).map(r=>`<article class="ud-row"><div><div class="ud-row-title">${esc(r.title)}</div><div class="ud-muted">${esc([r.chapterTitle,r.sectionTitle].filter(Boolean).join(' / '))}</div></div><span class="ud-badge ${r.complete?'ud-done':(r.directActive||r.active)&&s.running?'ud-running':''}">${r.complete?'已完成':!r.known?'未读取':(r.directActive||r.active)&&s.running?'运行中':'未完成'}</span><button data-ud="view" data-row="${r.index}" data-focus="row-${r.index}" ${r.page?'':'disabled title="由后台协议扫描同步的课程任务"'}>${r.page?'查看课件':'已同步'}</button></article>`).join(''):'<div class="ud-empty">'+(s.total?'此分类暂无页面':'课程目录加载中。')+'</div>'}</div>${filtered.length>this.limit?'<button data-ud="more" data-focus="more">显示更多页面</button>':''}</section></div>`;
             if (!complete) this.root.querySelector('[data-ud=start]')?.removeAttribute('disabled');
             if(oldFocus){const el=Array.from(this.root.querySelectorAll('[data-focus]')).find(el=>el.getAttribute('data-focus')===oldFocus);if(el)el.focus({preventScroll:true});}
         }
@@ -8883,15 +9022,36 @@ function createOmcPlatforms(env) {
         // 用 addEventListener 而非覆盖 onhashchange（页面自己也用它做路由，覆盖会顶掉）
         if (!window.__ulHashHooked) {
             window.__ulHashHooked = 1;
+            let lastRouteHref = String(location.href || '');
+            const onRouteChange = function (force) {
+                const cur = String(location.href || '');
+                if (!force && cur === lastRouteHref) return;
+                lastRouteHref = cur;
+                panelGen++;
+                if (!_ulIsStudyPage() && youxueyuan.timer) youxueyuan.stop();
+                safe(function () { UI.close(); }, "UI.close");
+                safe(Re_Write, "Re_Write");
+                safe(Init, "Init");
+                safe(Set_Heart, "Set_Heart");
+                try { _ulSyncPanelMode(); } catch (e) { }
+                try { if (typeof StudyDashboard !== 'undefined') StudyDashboard.sync(); } catch (e) { }
+            };
+            try { window.addEventListener("hashchange", () => onRouteChange(true)); } catch (e) { }
+            try { window.addEventListener("popstate", () => onRouteChange(false)); } catch (e) { }
             try {
-                window.addEventListener("hashchange", function () {
-                    panelGen++;
-                    if (!_ulIsStudyPage() && youxueyuan.timer) youxueyuan.stop();
-                    safe(function () { UI.close(); }, "UI.close");   // 包一层：否则 this 丢失、面板关不掉
-                    safe(Re_Write, "Re_Write");
-                    safe(Init, "Init");
-                    safe(Set_Heart, "Set_Heart");
-                });
+                if (history && !history.__omcPatched) {
+                    history.__omcPatched = 1;
+                    for (const fnName of ['pushState', 'replaceState']) {
+                        const orig = history[fnName];
+                        if (typeof orig === 'function') {
+                            history[fnName] = function () {
+                                const ret = orig.apply(this, arguments);
+                                setTimeout(() => onRouteChange(false), 30);
+                                return ret;
+                            };
+                        }
+                    }
+                }
             } catch (e) { }
         }
     })();
@@ -9227,6 +9387,7 @@ function Init() {
             <span class="ul-title">OmniCourse</span>
             <span class="ul-badge" id="omc_platform_badge">OMC</span>
             <button type="button" class="ul-ver ul-update" aria-label="检查脚本更新" title="点击检查脚本更新">v${GM_info.script.version}</button>
+            <button type="button" class="ul-min omc-dash-btn" id="omc_head_dash" title="返回工作台 / 课程目录" aria-label="打开工作台" hidden>▣</button>
             <button type="button" class="ul-gear" title="设置" aria-label="打开设置">⚙</button>
             <button type="button" class="ul-min" title="最小化（点击 O 展开）" aria-label="最小化">−</button>
         </div>
@@ -9260,6 +9421,7 @@ function Init() {
             <div class="omc-idle-title"><span class="omc-idle-dot"></span><span id="omc_idle_platform">OMC 已就绪</span></div>
             <div class="omc-idle-desc">当前页面暂无课件播放或做题区域；进入课程学习、章节视频或作业考试页后，对应功能会自动显示。</div>
             <div class="omc-idle-actions">
+                <button type="button" class="ul-btn ul-btn-primary" id="omc_idle_dash" hidden>打开工作台</button>
                 <button type="button" class="ul-btn" id="omc_idle_log">运行日志</button>
                 <button type="button" class="ul-btn" data-ul-open="settings">打开设置</button>
             </div>
@@ -9354,11 +9516,21 @@ function Init() {
                 e.stopPropagation();
                 setCollapsed(!div.classList.contains("ul-collapsed"));
             });
-            // 右上角齿轮 = 打开设置
+            // 右上角齿轮 = 打开设置；工作台快捷按钮
             let gear = div.querySelector(".ul-gear");
             if (gear) gear.addEventListener("click", function (e) {
                 e.stopPropagation();
                 try { openSettings(); } catch (err) { console.log("[Ulearn-Helper] 打开设置失败:", err); }
+            });
+            const headDash = div.querySelector("#omc_head_dash");
+            if (headDash) headDash.addEventListener("click", function (e) {
+                e.stopPropagation();
+                try { if (typeof StudyDashboard !== 'undefined') StudyDashboard.open(true); } catch (err) { }
+            });
+            const idleDash = div.querySelector("#omc_idle_dash");
+            if (idleDash) idleDash.addEventListener("click", function (e) {
+                e.stopPropagation();
+                try { if (typeof StudyDashboard !== 'undefined') StudyDashboard.open(true); } catch (err) { }
             });
             // 最小化状态下点左上角的"O"展开
             let lg = div.querySelector(".ul-logo");
@@ -9465,6 +9637,9 @@ function _ulHasPageQuestions() {
 function _ulSyncPanelMode() {
     const panel = document.querySelector('.ul-panel');
     if (!panel) return;
+    if (window.top !== window.self && /\/ananas\/modules\/(?!work)/i.test(location.href || '')) {
+        panel.style.display = 'none';
+    }
     const study = _ulIsStudyPage();
     const hasQ = !study && _ulHasPageQuestions();
     const exam = !study && (_isExamLikePage() || hasQ);
@@ -9490,6 +9665,12 @@ function _ulSyncPanelMode() {
     if (badge) badge.textContent = pName;
     const idleTitle = panel.querySelector('#omc_idle_platform');
     if (idleTitle) idleTitle.textContent = pName + ' 已挂载';
+    let canDash = false;
+    try { canDash = typeof StudyDashboard !== 'undefined' && (study || (typeof _ulCourseVM === 'function' && !!_ulCourseVM()) || (typeof IS_ICVE !== 'undefined' && IS_ICVE && !exam)); } catch (e) { }
+    const headDash = panel.querySelector('#omc_head_dash');
+    if (headDash) headDash.hidden = !canDash;
+    const idleDash = panel.querySelector('#omc_idle_dash');
+    if (idleDash) idleDash.hidden = !canDash;
 }
 function _isExamLikePage(uu, hh) {
     if (typeof Icve !== 'undefined' && Icve) return Icve.assessment(uu);
@@ -12367,7 +12548,7 @@ function AntiCheatProbe() {
         }
     } catch(e) { }
     try { if(window.top===window.self){StudyDashboard.sync();setInterval(()=>{try{StudyDashboard.sync();}catch(e){}},1000);} }catch(e){}
-    if ((typeof Icve !== 'undefined' && Icve) || (typeof OmcPlatforms !== 'undefined' && OmcPlatforms && OmcPlatforms.active())) setInterval(() => {
+    if (window.top === window.self) setInterval(() => {
         try { if (typeof Icve !== 'undefined' && Icve) Icve.sync(); _ulSyncPanelMode(); if (_ulIsStudyPage()) Init(); } catch (e) { }
     }, 1000);
     try { UI.applyTheme(); } catch (e) { }   // 启动即按保存的主题（跟随系统/浅色/深色）
